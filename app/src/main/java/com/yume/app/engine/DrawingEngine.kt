@@ -2524,7 +2524,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         val h = max(1, (height * s).toInt())
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        c.drawColor(0xFF32323A.toInt())
+        drawThumbChecker(c, w, h)
         val p = Paint(Paint.FILTER_BITMAP_FLAG)
         p.alpha = (layer.opacity * 255f).toInt().coerceIn(0, 255)
         val save = c.save()
@@ -2534,6 +2534,27 @@ class DrawingEngine(val width: Int, val height: Int) {
         return bmp
     }
 
+    /**
+     * Behind a layer thumbnail: a light checkerboard, as transparency is
+     * usually shown, so dark ink (and light ink, on the grey squares) reads.
+     */
+    private fun drawThumbChecker(c: Canvas, w: Int, h: Int) {
+        c.drawColor(0xFFF4F4F6.toInt())
+        val cell = max(4, max(w, h) / 12)
+        val p = Paint().apply { color = 0xFFDADADF.toInt() }
+        var y = 0
+        var row = 0
+        while (y < h) {
+            var x = if (row % 2 == 0) 0 else cell
+            while (x < w) {
+                c.drawRect(x.toFloat(), y.toFloat(), (x + cell).toFloat(), (y + cell).toFloat(), p)
+                x += cell * 2
+            }
+            y += cell
+            row++
+        }
+    }
+
     /** Builds a layer thumbnail from an already-decoded (possibly sampled) bitmap. */
     fun thumbOf(source: Bitmap, maxPx: Int, opacity: Float): Bitmap {
         val s = min(maxPx.toFloat() / width, maxPx.toFloat() / height)
@@ -2541,7 +2562,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         val h = max(1, (height * s).toInt())
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        c.drawColor(0xFF32323A.toInt())
+        drawThumbChecker(c, w, h)
         val p = Paint(Paint.FILTER_BITMAP_FLAG)
         p.alpha = (opacity * 255f).toInt().coerceIn(0, 255)
         c.drawBitmap(
