@@ -49,6 +49,32 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.InvertColors
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.material.icons.rounded.Opacity
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Grain
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ZoomOutMap
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.LineWeight
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Adjust
+import androidx.compose.ui.composed
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.runtime.LaunchedEffect
@@ -91,13 +117,17 @@ fun YumeIconButton(
         else -> tint
     }
     var hint by remember { mutableStateOf(false) }
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Box(
         modifier = modifier
+            .pressBounce(source)
             .size(size)
             .clip(CircleShape)
             .background(bg)
             .semantics { if (label != null) contentDescription = label }
             .combinedClickable(
+                interactionSource = source,
+                indication = androidx.compose.foundation.LocalIndication.current,
                 enabled = enabled,
                 onClick = onClick,
                 onLongClick = if (label != null) ({ hint = true }) else null
@@ -141,15 +171,111 @@ fun PanelCard(
     scrollable: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    // A panel springs open from its button (the editor animates it); any
+    // other card (a dialog) pops in on the same spring. Cards opened from
+    // inside this one pop in again.
+    val opened = LocalPanelOpened.current
+    val pop = remember { androidx.compose.animation.core.Animatable(if (opened) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!opened) pop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 420f))
+    }
     // Heavy glass: the painting shows through, frosted and veiled enough
     // that text and controls on top stay readable.
     val base = modifier
+        .graphicsLayer {
+            val s = 0.88f + 0.12f * pop.value
+            scaleX = s
+            scaleY = s
+            alpha = (pop.value * 2f).coerceIn(0f, 1f)
+        }
         .glass(corner = 24f, weight = GlassWeight.Heavy)
         .clip(RoundedCornerShape(24.dp))
-    if (scrollable) {
-        GutteredColumn(base.padding(start = 14.dp, top = 14.dp, bottom = 14.dp, end = 4.dp), content = content)
-    } else {
-        Column(modifier = base.padding(14.dp), content = content)
+    androidx.compose.runtime.CompositionLocalProvider(LocalPanelOpened provides false) {
+        if (scrollable) {
+            GutteredColumn(base.padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 4.dp), content = content)
+        } else {
+            Column(modifier = base.padding(16.dp), content = content)
+        }
+    }
+}
+
+/** True around a panel the editor opens with its own animation (no pop-in). */
+val LocalPanelOpened = androidx.compose.runtime.compositionLocalOf { false }
+
+/**
+ * Squashes a little while pressed and springs back (slightly past, then
+ * settling) when let go: every tap answers at once.
+ */
+fun Modifier.pressBounce(source: androidx.compose.foundation.interaction.InteractionSource, pressedScale: Float = 0.93f): Modifier =
+    composed {
+        val pressed by source.collectIsPressedAsState()
+        val s by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (pressed) pressedScale else 1f,
+            animationSpec = if (pressed) androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 1400f)
+                else androidx.compose.animation.core.spring(dampingRatio = 0.42f, stiffness = 520f),
+            label = "press"
+        )
+        graphicsLayer { scaleX = s; scaleY = s }
+    }
+
+/** A panel's explanation: a small info icon and the text, quiet. */
+@Composable
+fun PanelTip(text: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 2.dp)) {
+        androidx.compose.material3.Icon(
+            androidx.compose.material.icons.Icons.Rounded.Info, null,
+            tint = YumeColors.textDim.copy(alpha = 0.8f),
+            modifier = Modifier.size(16.dp).padding(top = 1.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
+    }
+}
+
+/**
+ * A group of a panel's controls on its own card, under an icon and a
+ * title: panels read as a few clear sections instead of one long list.
+ */
+@Composable
+fun PanelSection(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(YumeColors.ink.copy(alpha = 0.055f))
+            .border(1.dp, YumeColors.ink.copy(alpha = 0.06f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(YumeColors.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.Icon(icon, null, tint = YumeColors.accent, modifier = Modifier.size(17.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+            }
+            Text(
+                text = title,
+                style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                color = YumeColors.text,
+                modifier = Modifier.weight(1f)
+            )
+            trailing?.invoke()
+        }
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
     }
 }
 
@@ -181,9 +307,9 @@ fun GutteredColumn(
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text.uppercase(),
-        style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-        color = YumeColors.textDim,
-        modifier = modifier
+        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+        color = YumeColors.text.copy(alpha = 0.72f),
+        modifier = modifier.padding(top = 2.dp)
     )
 }
 
@@ -206,6 +332,14 @@ fun PanelHeader(title: String, onClose: (() -> Unit)? = null) {
     Spacer(Modifier.height(10.dp))
 }
 
+/**
+ * A labelled slider: an icon (chosen from the label when none is given),
+ * the name, a value pill and an optional Reset; a thick track with a knob
+ * that swells while dragged. [steps] snaps it to that many equal steps
+ * (drawn as ticks); [commitOnRelease] shows the value while dragging and
+ * only calls [onChange] when the finger lifts (for settings that resize the
+ * very slider being dragged). [valueText] labels a value as it moves.
+ */
 @Composable
 fun YumeSlider(
     value: Float,
@@ -226,57 +360,91 @@ fun YumeSlider(
     /** The knob's centre on a colour track: the colour at the current value. */
     knobColor: Color? = null,
     /** When set, a "Reset" button shows while the value is elsewhere and puts it back. */
-    resetTo: Float? = null
+    resetTo: Float? = null,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = sliderIcon(label),
+    steps: Int = 0,
+    commitOnRelease: Boolean = false,
+    valueText: ((Float) -> String)? = null
 ) {
     val finished = rememberUpdatedState(onChangeFinished)
     // The gesture handler outlives recompositions: it must call the latest
     // onChange, not the one from when it started (that one can write to
     // state the caller has since replaced, and the slider seems stuck).
     val change = rememberUpdatedState(onChange)
-    Column(modifier.fillMaxWidth()) {
-        if (label != null || valueLabel != null) {
+    var draft by remember { mutableStateOf<Float?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+    val shown = draft ?: value
+    val knobScale by androidx.compose.animation.core.animateFloatAsState(
+        if (dragging) 1.28f else 1f,
+        androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 650f),
+        label = "knob"
+    )
+    fun snap(v: Float): Float {
+        if (steps <= 0 || max <= min) return v
+        val f = ((v - min) / (max - min)).coerceIn(0f, 1f)
+        return min + (f * steps).roundToInt() / steps.toFloat() * (max - min)
+    }
+    Column(modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        if (label != null || valueLabel != null || valueText != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    androidx.compose.material3.Icon(icon, null, tint = accent.copy(alpha = 0.9f), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(
                     text = label.orEmpty(),
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    color = YumeColors.textDim
+                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                    color = YumeColors.text,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.weight(1f))
-                if (resetTo != null && kotlin.math.abs(value - resetTo) > (max - min) * 0.001f) {
+                if (resetTo != null && kotlin.math.abs(shown - resetTo) > (max - min) * 0.001f) {
+                    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                     Text(
                         text = "Reset",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
                         color = accent,
                         modifier = Modifier
+                            .pressBounce(source)
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                            .clickable {
+                            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current) {
                                 change.value(resetTo)
                                 finished.value?.invoke()
                             }
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                 }
-                Text(
-                    text = valueLabel.orEmpty(),
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    color = YumeColors.textDim
-                )
+                val text = valueText?.invoke(shown) ?: valueLabel
+                if (!text.isNullOrEmpty()) {
+                    Text(
+                        text = text,
+                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                        color = if (dragging) YumeColors.accent else YumeColors.text,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                            .background(if (dragging) YumeColors.accentSoft else YumeColors.ink.copy(alpha = 0.08f))
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
             }
             Spacer(Modifier.height(2.dp))
         }
-        val knobRadius = 8.dp
+        val knobRadius = 10.dp
         Canvas(
             Modifier
                 .fillMaxWidth()
-                .height(28.dp)
-                .pointerInput(min, max) {
+                .height(36.dp)
+                .pointerInput(min, max, steps, commitOnRelease) {
                     val slop = viewConfiguration.touchSlop
-                    val pad = knobRadius.toPx()
+                    val pad = knobRadius.toPx() * 1.3f
                     fun update(px: Float) {
                         val track = (size.width - pad * 2f).coerceAtLeast(1f)
                         val frac = ((px - pad) / track).coerceIn(0f, 1f)
-                        change.value(min + frac * (max - min))
+                        val v = snap(min + frac * (max - min))
+                        if (commitOnRelease) draft = v else change.value(v)
                     }
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -285,32 +453,44 @@ fun YumeSlider(
                         var horizontal = false
                         var vertical = false
                         var edited = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                // A plain tap sets the value; a completed
-                                // horizontal drag already did.
-                                if (!vertical) {
-                                    update(change.position.x)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!c.pressed) {
+                                    // A plain tap sets the value; a completed
+                                    // horizontal drag already did.
+                                    if (!vertical) {
+                                        update(c.position.x)
+                                        edited = true
+                                    }
+                                    break
+                                }
+                                if (!horizontal && !vertical) {
+                                    val dx = kotlin.math.abs(c.position.x - startX)
+                                    val dy = kotlin.math.abs(c.position.y - startY)
+                                    if (dx > slop || dy > slop) {
+                                        if (dx >= dy) {
+                                            horizontal = true
+                                            dragging = true
+                                        } else vertical = true
+                                    }
+                                }
+                                if (horizontal) {
+                                    update(c.position.x)
                                     edited = true
-                                }
-                                break
-                            }
-                            if (!horizontal && !vertical) {
-                                val dx = kotlin.math.abs(change.position.x - startX)
-                                val dy = kotlin.math.abs(change.position.y - startY)
-                                if (dx > slop || dy > slop) {
-                                    if (dx >= dy) horizontal = true else vertical = true
+                                    c.consume()
+                                } else if (vertical) {
+                                    // Leave the gesture to the scroll container.
+                                    break
                                 }
                             }
-                            if (horizontal) {
-                                update(change.position.x)
-                                edited = true
-                                change.consume()
-                            } else if (vertical) {
-                                // Leave the gesture to the scroll container.
-                                break
+                        } finally {
+                            dragging = false
+                            val d = draft
+                            if (commitOnRelease && d != null) {
+                                draft = null
+                                change.value(d)
                             }
                         }
                         if (edited) finished.value?.invoke()
@@ -318,43 +498,98 @@ fun YumeSlider(
                 }
         ) {
             val cy = size.height / 2f
-            val pad = knobRadius.toPx()
+            val r = knobRadius.toPx()
+            val pad = r * 1.3f
             val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
-            val frac = ((value - min) / (max - min)).coerceIn(0f, 1f)
+            val frac = ((shown - min) / (max - min)).coerceIn(0f, 1f)
+            val knobX = pad + trackW * frac
             val colours = trackColors
             if (colours != null && colours.size >= 2) {
-                val trackH = 12.dp.toPx()
+                val trackH = 14.dp.toPx()
                 drawRoundRect(
                     brush = androidx.compose.ui.graphics.Brush.horizontalGradient(colours, startX = pad, endX = pad + trackW),
                     topLeft = Offset(pad, cy - trackH / 2f),
                     size = Size(trackW, trackH),
                     cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
                 )
-                val knobX = pad + trackW * frac
-                drawCircle(Color(0x55000000), pad * 1.2f, Offset(knobX, cy + 1.5f))
-                drawCircle(Color.White, pad * 1.05f, Offset(knobX, cy))
-                drawCircle(knobColor ?: accent, pad * 0.72f, Offset(knobX, cy))
+                val kr = r * 1.1f * knobScale
+                drawCircle(Color(0x55000000), kr * 1.1f, Offset(knobX, cy + 2f))
+                drawCircle(Color.White, kr, Offset(knobX, cy))
+                drawCircle(knobColor ?: accent, kr * 0.68f, Offset(knobX, cy))
                 return@Canvas
             }
-            val trackH = 6.dp.toPx()
-
+            val trackH = 8.dp.toPx()
             drawRoundRect(
                 color = YumeColors.track,
                 topLeft = Offset(pad, cy - trackH / 2f),
                 size = Size(trackW, trackH),
                 cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
             )
+            // A range either side of zero (hue, grow / shrink) fills from the
+            // middle, so "no change" reads as an empty track.
+            val zeroFrac = if (min < 0f && max > 0f) -min / (max - min) else 0f
+            val fillA = pad + trackW * minOf(zeroFrac, frac)
+            val fillB = pad + trackW * maxOf(zeroFrac, frac)
             drawRoundRect(
                 color = accent,
-                topLeft = Offset(pad, cy - trackH / 2f),
-                size = Size(trackW * frac, trackH),
+                topLeft = Offset(fillA, cy - trackH / 2f),
+                size = Size(fillB - fillA, trackH),
                 cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
             )
-            val knobX = pad + trackW * frac
-            drawCircle(Color(0x33000000), pad * 1.15f, Offset(knobX, cy + 1.5f))
-            drawCircle(Color.White, pad, Offset(knobX, cy))
-            drawCircle(accent, pad * 0.45f, Offset(knobX, cy))
+            if (zeroFrac > 0f) {
+                val zx = pad + trackW * zeroFrac
+                drawLine(YumeColors.textDim.copy(alpha = 0.7f), Offset(zx, cy - trackH), Offset(zx, cy + trackH), 2.dp.toPx())
+            }
+            // Snap points.
+            if (steps in 1..40) {
+                for (i in 0..steps) {
+                    val x = pad + trackW * i / steps
+                    val on = x in fillA..fillB
+                    drawCircle(if (on) Color(0xAA1A1206) else YumeColors.textDim.copy(alpha = 0.55f), 2.dp.toPx(), Offset(x, cy))
+                }
+            }
+            val kr = r * knobScale
+            drawCircle(Color(0x40000000), kr * 1.12f, Offset(knobX, cy + 2f))
+            drawCircle(Color.White, kr, Offset(knobX, cy))
+            drawCircle(accent, kr * 0.42f, Offset(knobX, cy))
         }
+    }
+}
+
+/**
+ * An icon for a slider from the words in its label, so every slider shows
+ * what it changes at a glance (null when nothing fits).
+ */
+fun sliderIcon(label: String?): androidx.compose.ui.graphics.vector.ImageVector? {
+    val l = label?.lowercase() ?: return null
+    val I = androidx.compose.material.icons.Icons.Rounded
+    fun has(vararg w: String) = w.any { l.contains(it) }
+    return when {
+        has("interface") -> I.FormatSize
+        has("hue") -> I.Palette
+        has("saturat", "vibran", "colourful", "colorful") -> I.InvertColors
+        has("bright", "exposure", "lightness", "light") -> I.LightMode
+        has("contrast", "shadow") -> I.Contrast
+        has("highlight", "glow", "bloom") -> I.WbSunny
+        has("temperature", "warm") -> I.Thermostat
+        has("tint", "colour", "color") -> I.Colorize
+        has("opacity", "alpha", "transparen") -> I.Opacity
+        has("flow", "wet", "ink") -> I.WaterDrop
+        has("blur", "soft", "feather", "smooth", "bleed") -> I.BlurOn
+        has("spacing", "gap", "distance", "length") -> I.Straighten
+        has("angle", "rotat", "twist", "turn", "direction") -> I.RotateRight
+        has("jitter", "scatter", "noise", "grain", "texture", "density", "dots") -> I.Grain
+        has("threshold", "tolerance", "cut-off", "cutoff", "levels", "posteri") -> I.Tune
+        has("grow", "shrink", "expand", "spread", "zoom", "scale") -> I.ZoomOutMap
+        has("speed", "pressure", "filtering", "stabil", "assist") -> I.Speed
+        has("specks", "clean") -> I.AutoFixHigh
+        has("variation", "random", "seed") -> I.Shuffle
+        has("clear", "centre", "center", "focus") -> I.CenterFocusStrong
+        has("hard", "edge") -> I.Adjust
+        has("sides", "points", "count", "segments", "lines", "rays", "columns", "rows") -> I.Category
+        has("strength", "amount", "intensity", "effect", "mix", "detail", "sharp") -> I.Tune
+        has("size", "radius", "width", "thickness", "weight", "border", "frame") -> I.LineWeight
+        else -> I.Tune
     }
 }
 
@@ -585,19 +820,27 @@ fun SegmentedRow(
     ) {
         options.forEachIndexed { index, option ->
             val selected = index == selectedIndex
+            val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            val bg by androidx.compose.animation.animateColorAsState(
+                if (selected) YumeColors.accentSoft else Color.Transparent, androidx.compose.animation.core.tween(160), label = "seg"
+            )
+            val fg by androidx.compose.animation.animateColorAsState(
+                if (selected) YumeColors.accent else YumeColors.textDim, androidx.compose.animation.core.tween(160), label = "segText"
+            )
             Box(
                 Modifier
                     .weight(1f)
+                    .pressBounce(source, 0.9f)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(if (selected) YumeColors.accentSoft else Color.Transparent)
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 7.dp),
+                    .background(bg)
+                    .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current) { onSelect(index) }
+                    .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = option,
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    color = if (selected) YumeColors.accent else YumeColors.textDim
+                    color = fg
                 )
             }
         }
@@ -612,8 +855,10 @@ fun ColorSwatch(
     modifier: Modifier = Modifier,
     size: Dp = 26.dp
 ) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Box(
         modifier
+            .pressBounce(source, 0.85f)
             .size(size)
             .clip(CircleShape)
             .background(Color(color))
@@ -622,7 +867,7 @@ fun ColorSwatch(
                 color = if (selected) YumeColors.accent else YumeColors.ink.copy(alpha = 0x33 / 255f),
                 shape = CircleShape
             )
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
     )
 }
 
@@ -641,16 +886,18 @@ fun MenuRow(
         danger -> YumeColors.danger
         else -> YumeColors.text
     }
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         modifier
             .fillMaxWidth()
+            .pressBounce(source, 0.97f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp)
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 11.dp)
             .alpha(if (enabled) 1f else 0.5f),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GlyphIcon(glyph, tint, size = 18.dp)
+        GlyphIcon(glyph, tint, size = 20.dp)
         Spacer(Modifier.width(12.dp))
         Text(
             text = label,
@@ -675,35 +922,45 @@ fun ToggleRow(
     checked: Boolean,
     onChange: (Boolean) -> Unit
 ) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
+            .pressBounce(source, 0.97f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onChange(!checked) }
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current) { onChange(!checked) }
+            .padding(horizontal = 8.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GlyphIcon(glyph, YumeColors.text, size = 18.dp)
+        GlyphIcon(glyph, YumeColors.text, size = 20.dp)
         Spacer(Modifier.width(12.dp))
         Text(
             text = label,
             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-            color = YumeColors.text
+            color = YumeColors.text,
+            modifier = Modifier.weight(1f)
         )
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
+        // The knob slides across on a spring, the track fades to the accent.
+        val knob by androidx.compose.animation.core.animateDpAsState(
+            if (checked) 21.dp else 3.dp,
+            androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 600f), label = "toggle"
+        )
+        val track by androidx.compose.animation.animateColorAsState(
+            if (checked) YumeColors.accent else YumeColors.track, androidx.compose.animation.core.tween(180), label = "toggleTrack"
+        )
         Box(
             Modifier
-                .size(width = 38.dp, height = 22.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(if (checked) YumeColors.accent else YumeColors.track)
+                .size(width = 42.dp, height = 24.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(track)
         ) {
             Box(
                 Modifier
-                    .padding(3.dp)
-                    .size(16.dp)
+                    .padding(start = knob, top = 3.dp)
+                    .size(18.dp)
                     .clip(CircleShape)
                     .background(if (checked) Color(0xFF1A1206) else YumeColors.textDim)
-                    .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
             )
         }
     }
