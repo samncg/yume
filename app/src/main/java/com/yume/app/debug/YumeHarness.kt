@@ -9356,6 +9356,42 @@ object YumeHarness {
                     "apply draws once ${pass(drawn)}, undo ${pass(undone)}, rotate ${pass(turned)}, undo while editing ${pass(dropped)}, " +
                     "tool change applies ${pass(appliedOnSwitch)}\n")
             }
+            // Corner drags resize only: grabbed a little off the corner, the
+            // corner keeps that offset and the opposite corner stays put
+            // (also with even proportions). The brush size slider still
+            // changes the stroke while the shape is being edited.
+            run {
+                val (s, e) = doc()
+                s.chooseTool(Tool.Shape)
+                s.setShapeKind(com.yume.app.engine.ShapeKind.Rectangle)
+                s.runCommands()
+                fun shapeDrag(x0: Float, y0: Float, x1: Float, y1: Float) {
+                    s.pushInput(InputEvent.Down(0, x0, y0, 1f, 0f, false, false))
+                    for (i in 1..8) s.pushInput(InputEvent.Move(0, floatArrayOf(x0 + (x1 - x0) * i / 8f), floatArrayOf(y0 + (y1 - y0) * i / 8f), floatArrayOf(1f), 0f))
+                    s.pushInput(InputEvent.Up(0))
+                    s.runInput(); s.runCommands()
+                }
+                fun near(a: Float, b: Float) = kotlin.math.abs(a - b) < 1f
+                shapeDrag(100f, 100f, 300f, 200f)
+                // Grab 5, 6 px off the bottom-right corner; move by (100, 100).
+                shapeDrag(305f, 206f, 405f, 306f)
+                val es = s.editShapeForTest()
+                val offsetKept = es != null && near(es.cx, 250f) && near(es.cy, 200f) && near(es.hw, 150f) && near(es.hh, 100f)
+                // Even proportions: the top-left corner still stays at (100, 100).
+                s.setShapePerfect(true); s.runCommands()
+                shapeDrag(400f, 300f, 500f, 340f)
+                val ep = s.editShapeForTest()
+                val evenPinned = ep != null && near(ep.cx - ep.hw, 100f) && near(ep.cy - ep.hh, 100f) && near(ep.hw, ep.hh)
+                s.setShapePerfect(false); s.runCommands()
+                // Bigger brush while editing: the drawn edge is thicker.
+                s.setBrushSize(30f); s.runCommands(); s.tickFrame()
+                s.applyEditShape(); s.runCommands()
+                val p = painted(e)
+                val leftEdge = p.count { (x, y) -> y == 300 && x in 60..140 }
+                val thick = leftEdge >= 24
+                out.append("shapes corners: offset kept, opposite corner fixed ${pass(offsetKept)}, even proportions keep it fixed ${pass(evenPinned)}, " +
+                    "size slider while editing ${pass(thick)} (edge $leftEdge px)\n")
+            }
             // Settings survive a save (the extras JSON).
             run {
                 val e = DrawingEngine(w, h)

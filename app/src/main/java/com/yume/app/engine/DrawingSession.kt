@@ -1884,6 +1884,16 @@ class DrawingSession(
     private var editDragFrom: FloatArray? = null
     private var editGrabX = 0f
     private var editGrabY = 0f
+    /** Corner or line-end drags: the opposite corner (or end), fixed at touch-down. */
+    private val editAnchor = FloatArray(2)
+    /** The brush the preview was last drawn with (it changes when its size or opacity does). */
+    private var editPreviewBrush: BrushPreset? = null
+
+    /**
+     * The shape's brush as it is now: the size and opacity sliders replace
+     * the preset with a changed copy, and the shape follows them.
+     */
+    private fun editBrush(e: EditShape): BrushPreset = presets.firstOrNull { it.id == e.brush.id } ?: e.brush
     @Volatile var shapeRoundness = 0f
         private set
 
@@ -1930,7 +1940,8 @@ class DrawingSession(
 
     private fun updateEditPreview() {
         val e = editShape ?: return
-        val brush = e.brush
+        val brush = editBrush(e)
+        editPreviewBrush = brush
         val width = max(1.5f, brush.size)
         val a = (brush.opacity * 255f).toInt().coerceIn(40, 255)
         val tint = if (brush.category == BrushCategory.Eraser) 0x99A6A6AE.toInt() else (a shl 24) or (color and 0x00FFFFFF)
@@ -1946,8 +1957,23 @@ class DrawingSession(
             if (hit != 0) {
                 editDrag = hit
                 editDragFrom = e.copy()
-                editGrabX = x - e.cx
-                editGrabY = y - e.cy
+                if (hit in 1..4) {
+                    // Hold the corner (or end) where it was grabbed, and pin
+                    // the opposite one where it is now.
+                    val grabbed = FloatArray(2)
+                    if (e.kind == ShapeKind.Line) {
+                        e.local(if (hit == 1) -e.hw else e.hw, 0f, grabbed)
+                        e.local(if (hit == 1) e.hw else -e.hw, 0f, editAnchor)
+                    } else {
+                        e.corner(hit - 1, grabbed)
+                        e.corner((hit + 1) % 4, editAnchor)
+                    }
+                    editGrabX = x - grabbed[0]
+                    editGrabY = y - grabbed[1]
+                } else {
+                    editGrabX = x - e.cx
+                    editGrabY = y - e.cy
+                }
                 return
             }
             // Outside it: the shape is done; a new one starts here.
@@ -2003,30 +2029,37 @@ class DrawingSession(
                 e.angle = a
             }
             in 1..4 -> {
+                // Where the grabbed corner (or end) goes: under the finger,
+                // as far from it as when it was grabbed.
+                val tx = x - editGrabX
+                val ty = y - editGrabY
+                val o = editAnchor
                 if (e.kind == ShapeKind.Line) {
                     // Ends: the other end stays put.
-                    val p = FloatArray(2)
-                    e.local(if (editDrag == 1) e.hw else -e.hw, 0f, p)
-                    e.cx = (p[0] + x) / 2f
-                    e.cy = (p[1] + y) / 2f
-                    e.hw = hypot(x - p[0], y - p[1]) / 2f
-                    e.angle = if (editDrag == 1) kotlin.math.atan2(p[1] - y, p[0] - x) else kotlin.math.atan2(y - p[1], x - p[0])
+                    e.cx = (o[0] + tx) / 2f
+                    e.cy = (o[1] + ty) / 2f
+                    e.hw = hypot(tx - o[0], ty - o[1]) / 2f
+                    e.angle = if (editDrag == 1) kotlin.math.atan2(o[1] - ty, o[0] - tx) else kotlin.math.atan2(ty - o[1], tx - o[0])
                 } else {
-                    // The opposite corner stays put.
-                    val o = FloatArray(2)
-                    e.corner((editDrag - 1 + 2) % 4, o)
-                    val c = kotlin.math.cos(-e.angle)
-                    val s = kotlin.math.sin(-e.angle)
-                    val dx = x - o[0]
-                    val dy = y - o[1]
-                    var lw = abs(dx * c - dy * s) / 2f
-                    var lh = abs(dx * s + dy * c) / 2f
-                    // "Perfect" keeps squares, circles and regular polygons even.
-                    if (shapePerfect) { val m = max(lw, lh); lw = m; lh = m }
-                    e.hw = lw.coerceAtLeast(1f)
-                    e.hh = lh.coerceAtLeast(1f)
-                    e.cx = (o[0] + x) / 2f
-                    e.cy = (o[1] + y) / 2f
+                    // The opposite corner stays put: the box spans from it to
+                    // the dragged corner, along the shape's own axes.
+                    val c = kotlin.math.cos(e.angle)
+                    val s = kotlin.math.sin(e.angle)
+                    val dx = tx - o[0]
+                    val dy = ty - o[1]
+                    var lx = dx * c + dy * s
+                    var ly = -dx * s + dy * c
+                    // "Perfect" keeps squares, circles and regular polygons
+                    // even: the corner lands on the square's corner.
+                    if (shapePerfect) {
+                        val m = max(abs(lx), abs(ly))
+                        lx = if (lx < 0f) -m else m
+                        ly = if (ly < 0f) -m else m
+                    }
+                    e.hw = (abs(lx) / 2f).coerceAtLeast(1f)
+                    e.hh = (abs(ly) / 2f).coerceAtLeast(1f)
+                    e.cx = o[0] + (lx * c - ly * s) / 2f
+                    e.cy = o[1] + (lx * s + ly * c) / 2f
                 }
             }
         }
@@ -2047,7 +2080,7 @@ class DrawingSession(
             return
         }
         strokeLayer = e.layer
-        strokePreset = e.brush
+        strokePreset = editBrush(e)
         engine.beginStrokeCache()
         paintShape(e.path(), 1f, fresh = true)
         endStroke()
@@ -2101,7 +2134,10 @@ class DrawingSession(
         var work = false
         if (editShape != null) {
             val p = shapePreview
-            if (p != null && (p.color and 0x00FFFFFF) != (color and 0x00FFFFFF) && editShape?.brush?.category != BrushCategory.Eraser) updateEditPreview()
+            val e = editShape
+            // The colour, or the brush's size or opacity, changed while editing.
+            if (p != null && e != null && (editBrush(e) !== editPreviewBrush ||
+                    (p.color and 0x00FFFFFF) != (color and 0x00FFFFFF) && e.brush.category != BrushCategory.Eraser)) updateEditPreview()
         }
         if (quickShaping && morphProgress() < 1f) {
             updateShapePreview()
