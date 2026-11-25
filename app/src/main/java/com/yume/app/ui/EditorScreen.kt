@@ -768,7 +768,7 @@ private fun PanelHost(
     overflowTools: List<Tool> = emptyList(),
     onTimeline: () -> Unit = {},
     onPickTool: (Tool) -> Unit = {}
-) {
+) = androidx.compose.runtime.CompositionLocalProvider(LocalPanelOpened provides true) {
     when (panel) {
         PanelId.MoreTools -> MoreToolsPanel(state, overflowTools, onPickTool, onClose)
         PanelId.Layers -> LayersPanel(state, session, onClose)
@@ -1205,7 +1205,7 @@ private fun TransformBar(
 /** The tools hidden from the toolbar (Settings, Layout), one tap away. */
 @Composable
 private fun MoreToolsPanel(state: EditorUiState, overflow: List<Tool>, onPick: (Tool) -> Unit, onClose: () -> Unit) {
-    PanelCard(Modifier.width(260.dp)) {
+    PanelCard(Modifier.width(280.dp)) {
         PanelHeader("More tools", onClose)
         // The tools that do not fit the bar, then the ones hidden in Settings.
         val hidden = com.yume.app.data.Customization.hiddenTools
@@ -1223,12 +1223,9 @@ private fun MoreToolsPanel(state: EditorUiState, overflow: List<Tool>, onPick: (
                 }
             ) { onPick(t) }
         }
-        Text(
+        PanelTip(
             if (overflow.isNotEmpty()) "Tools that do not fit the bar wait here. Show or hide tools in Settings, Layout."
-            else "Show or hide tools in Settings, Layout.",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim,
-            modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+            else "Show or hide tools in Settings, Layout."
         )
     }
 }
