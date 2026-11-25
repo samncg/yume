@@ -221,6 +221,8 @@ object YumeHarness {
                     out.append(scoreNpuBench(app))
                 } else if (only == "upbench") {
                     out.append(scoreUpBench(app))
+                } else if (only == "timelapse") {
+                    out.append(scoreTimelapse(app))
                 } else if (only == "anim") {
                     out.append(scoreAnim(app))
                 } else if (only == "folders") {
@@ -9698,6 +9700,68 @@ object YumeHarness {
             }
         }
         return out.toString()
+    }
+
+    /**
+     * The timelapse video: every recorded frame in order (alternating
+     * colours), then the finished picture held for two seconds; a canvas
+     * resized part way (different frame sizes) is letterboxed, not stretched.
+     */
+    private fun scoreTimelapse(app: YumeApp): String {
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val dir = java.io.File(app.cacheDir, "tl-test").apply { deleteRecursively(); mkdirs() }
+        val outFile = java.io.File(app.cacheDir, "tl-test.mp4")
+        val colors = intArrayOf(0xFFE02020.toInt(), 0xFF2040E0.toInt())
+        return try {
+            val n = 20
+            for (i in 0 until n) {
+                // The last two frames are wider (the canvas was resized).
+                val w = if (i >= n - 2) 640 else 480
+                val b = Bitmap.createBitmap(w, 480, Bitmap.Config.ARGB_8888)
+                b.eraseColor(colors[i % 2])
+                java.io.File(dir, String.format(java.util.Locale.ROOT, "f%07d.jpg", i)).outputStream().use {
+                    b.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                }
+                b.recycle()
+            }
+            val t0 = android.os.SystemClock.uptimeMillis()
+            val ok = com.yume.app.data.Exporter.encodeTimelapse(dir, outFile)
+            val ms = android.os.SystemClock.uptimeMillis() - t0
+            val r = android.media.MediaMetadataRetriever()
+            var count = -1
+            var order = true
+            var letterbox = true
+            var hold = true
+            try {
+                r.setDataSource(outFile.absolutePath)
+                count = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull() ?: -1
+                fun near(p: Int, c: Int) = kotlin.math.abs(((p shr 16) and 255) - ((c shr 16) and 255)) < 50 &&
+                    kotlin.math.abs((p and 255) - (c and 255)) < 50
+                for (i in 0 until minOf(count, n - 2)) {
+                    val f = r.getFrameAtIndex(i) ?: continue
+                    if (!near(f.getPixel(f.width / 2, f.height / 2), colors[i % 2])) order = false
+                    f.recycle()
+                }
+                // A narrower frame than the video: bars at the sides, not stretched.
+                r.getFrameAtIndex(0)?.let { f ->
+                    val edge = f.getPixel(4, f.height / 2)
+                    if (((edge shr 16) and 255) > 60 || (edge and 255) > 60) letterbox = false
+                    f.recycle()
+                }
+                if (count > n) r.getFrameAtIndex(count - 1)?.let { f ->
+                    if (!near(f.getPixel(f.width / 2, f.height / 2), colors[(n - 1) % 2])) hold = false
+                    f.recycle()
+                }
+            } finally { r.release() }
+            val all = ok && count == n + 60
+            "timelapse: encoded ${pass(ok)} in $ms ms, every frame kept ${pass(all)} ($count of ${n + 60}), " +
+                "in order ${pass(order)}, narrower frames letterboxed ${pass(letterbox)}, final picture held ${pass(hold)}\n"
+        } catch (t: Throwable) {
+            "timelapse: FAIL (${t.javaClass.simpleName}: ${t.message})\n"
+        } finally {
+            dir.deleteRecursively()
+            outFile.delete()
+        }
     }
 
     /**

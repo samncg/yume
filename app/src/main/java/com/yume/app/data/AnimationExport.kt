@@ -54,7 +54,7 @@ object AnimationExport {
                 ExportFormat.AnimPngs -> writePngs(n, out, ::frame)
                 ExportFormat.AnimMp4 -> {
                     val tmp = File(scratch, "animation-tmp.mp4")
-                    val ok = writeMp4(n, engine.fps, tmp, ::frame)
+                    val ok = writeMp4(n, engine.fps, tmp, frame = ::frame)
                     if (ok) tmp.inputStream().use { it.copyTo(out) }
                     tmp.delete()
                     ok
@@ -92,11 +92,22 @@ object AnimationExport {
      * so none can be dropped (an input surface skips frames posted faster
      * than the encoder takes them).
      */
-    fun writeMp4(n: Int, fps: Int, outFile: File, frame: (Int) -> Bitmap?): Boolean {
+    fun writeMp4(
+        n: Int,
+        fps: Int,
+        outFile: File,
+        /** The video's size (rounded to the 16-pixel grid); null: the first frame's. */
+        size: Pair<Int, Int>? = null,
+        /** Behind each frame (frames are fitted inside, centred). */
+        background: Int = Color.WHITE,
+        /** False: the frames belong to the caller (it may hand the same one again). */
+        recycleFrames: Boolean = true,
+        frame: (Int) -> Bitmap?
+    ): Boolean {
         val first = frame(0) ?: return false
         // Even sizes on a 16-pixel grid, as encoders want.
-        val w = max(16, (first.width / 16) * 16)
-        val h = max(16, (first.height / 16) * 16)
+        val w = max(16, ((size?.first ?: first.width) / 16) * 16)
+        val h = max(16, ((size?.second ?: first.height) / 16) * 16)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             setInteger(MediaFormat.KEY_BIT_RATE, (w * h * fps * 0.25f).toInt().coerceIn(2_000_000, 20_000_000))
@@ -105,7 +116,7 @@ object AnimationExport {
         }
         val codec = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull()
         if (codec == null) {
-            first.recycle()
+            if (recycleFrames) first.recycle()
             return false
         }
         var muxer: MediaMuxer? = null
@@ -154,8 +165,12 @@ object AnimationExport {
                     codec.queueInputBuffer(inIdx, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     return
                 }
-                frameCanvas.drawColor(Color.WHITE)
-                frameCanvas.drawBitmap(bmp, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), paint)
+                frameCanvas.drawColor(background)
+                // Fitted inside, centred: a frame of another shape gets bars.
+                val fs = min(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
+                val dw = bmp.width * fs
+                val dh = bmp.height * fs
+                frameCanvas.drawBitmap(bmp, null, RectF((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f), paint)
                 frameBmp.getPixels(px, 0, w, 0, 0, w, h)
                 val image = codec.getInputImage(inIdx) ?: throw java.io.IOException("no input image")
                 fillYuv(image, px, w, h)
@@ -163,11 +178,11 @@ object AnimationExport {
                 drain(0)
             }
             queue(first, 0)
-            first.recycle()
+            if (recycleFrames) first.recycle()
             for (f in 1 until n) {
                 val b = frame(f) ?: throw java.io.IOException("frame $f")
                 queue(b, f)
-                b.recycle()
+                if (recycleFrames) b.recycle()
             }
             queue(null, n)
             while (!done) drain(10_000)

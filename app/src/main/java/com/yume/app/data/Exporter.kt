@@ -354,89 +354,39 @@ object Exporter {
     /**
      * Encodes the recorded frames (JPEGs in [framesDir]) as an H.264 MP4 at
      * 30 fps, holding the finished picture for two seconds. Frames are decoded
-     * one at a time, so memory stays at one frame regardless of document size.
+     * one at a time, so memory stays at one frame regardless of document size;
+     * each is queued with its own timestamp, so none is dropped. Frames of
+     * another shape (the canvas was resized) are letterboxed on black.
      */
     fun encodeTimelapse(framesDir: File, outFile: File): Boolean {
         val frames = framesDir.listFiles { f -> f.name.endsWith(".jpg") }?.sortedBy { it.name }.orEmpty()
         if (frames.isEmpty()) return false
-        val first = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(frames.last().absolutePath, first)
-        if (first.outWidth <= 0) return false
-        // Fit within 1280 px, with even dimensions on a 16-pixel grid.
-        val s = min(1f, 1280f / max(first.outWidth, first.outHeight))
-        val w = max(16, ((first.outWidth * s).toInt() / 16) * 16)
-        val h = max(16, ((first.outHeight * s).toInt() / 16) * 16)
+        val last = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(frames.last().absolutePath, last)
+        if (last.outWidth <= 0) return false
+        // The finished picture's shape, within 1280 px.
+        val s = min(1f, 1280f / max(last.outWidth, last.outHeight))
+        val size = (last.outWidth * s).toInt() to (last.outHeight * s).toInt()
         val fps = 30
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        }
-        val codec = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull() ?: return false
-        var muxer: MediaMuxer? = null
+        val total = frames.size + fps * 2
+        var shown: Bitmap? = null
+        var shownIndex = -1
         return try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val surface = codec.createInputSurface()
-            codec.start()
-            val mx = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            muxer = mx
-            var track = -1
-            var written = 0L
-            val info = MediaCodec.BufferInfo()
-            fun drain(end: Boolean) {
-                while (true) {
-                    val idx = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
-                    if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) { if (!end) return else continue }
-                    if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        track = mx.addTrack(codec.outputFormat)
-                        mx.start()
-                        continue
+            AnimationExport.writeMp4(total, fps, outFile, size, Color.BLACK, recycleFrames = false) { i ->
+                val k = min(i, frames.size - 1)
+                progress = i.toFloat() / total
+                if (k != shownIndex) {
+                    // A frame that cannot be read repeats the one before.
+                    BitmapFactory.decodeFile(frames[k].absolutePath)?.let { b ->
+                        shown?.recycle()
+                        shown = b
                     }
-                    if (idx < 0) continue
-                    val buf = codec.getOutputBuffer(idx)
-                    if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && track >= 0) {
-                        // Our own clock: one frame per 1/30 s, whatever the wall time was.
-                        info.presentationTimeUs = written * 1_000_000L / fps
-                        written++
-                        mx.writeSampleData(track, buf, info)
-                    }
-                    codec.releaseOutputBuffer(idx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return
+                    shownIndex = k
                 }
+                shown
             }
-            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-            fun draw(bmp: Bitmap) {
-                val c = surface.lockHardwareCanvas()
-                c.drawColor(Color.BLACK)
-                val fs = min(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
-                val dw = bmp.width * fs
-                val dh = bmp.height * fs
-                c.drawBitmap(bmp, null, RectF((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f), paint)
-                surface.unlockCanvasAndPost(c)
-                drain(false)
-            }
-            var last: Bitmap? = null
-            for ((fi, f) in frames.withIndex()) {
-                progress = fi.toFloat() / frames.size
-                val b = BitmapFactory.decodeFile(f.absolutePath) ?: continue
-                draw(b)
-                last?.recycle()
-                last = b
-                Thread.sleep(4)
-            }
-            last?.let { b -> repeat(fps * 2) { draw(b); Thread.sleep(2) } }
-            last?.recycle()
-            codec.signalEndOfInputStream()
-            drain(true)
-            true
-        } catch (t: Throwable) {
-            false
         } finally {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            runCatching { muxer?.stop() }
-            runCatching { muxer?.release() }
+            shown?.recycle()
         }
     }
 }
