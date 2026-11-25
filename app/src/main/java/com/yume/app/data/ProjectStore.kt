@@ -50,8 +50,18 @@ data class LoadedGroup(
     val blend: LayerBlend,
     val visible: Boolean,
     val locked: Boolean,
-    val expanded: Boolean
+    val expanded: Boolean,
+    val animated: Boolean = false,
+    /** (frame, index of the cel in the layer list; -1 = blank). */
+    val celKeys: List<Pair<Int, Int>> = emptyList()
 )
+
+/** An animation folder's timeline in a manifest's group entry. */
+internal fun putAnimation(o: JSONObject, g: com.yume.app.engine.GroupSnapshotData) {
+    if (!g.animated) return
+    o.put("animated", true)
+    o.put("keys", JSONArray().apply { for ((f, i) in g.celKeys) put(JSONArray().put(f).put(i)) })
+}
 
 data class LoadedProject(
     val id: String,
@@ -242,6 +252,7 @@ class ProjectStore(private val context: Context) {
                         put("id", g.id); put("name", g.name); put("opacity", g.opacity.toDouble())
                         put("blend", g.blend.name); put("visible", g.visible); put("locked", g.locked)
                         put("expanded", g.expanded)
+                        putAnimation(this, g)
                     })
                 }
             })
@@ -386,6 +397,7 @@ class ProjectStore(private val context: Context) {
                         put("id", g.id); put("name", g.name); put("opacity", g.opacity.toDouble())
                         put("blend", g.blend.name); put("visible", g.visible); put("locked", g.locked)
                         put("expanded", g.expanded)
+                        putAnimation(this, g)
                     })
                 }
             })
@@ -669,7 +681,13 @@ class ProjectStore(private val context: Context) {
                         blend = LayerBlend.fromName(o.optString("blend", "Normal")),
                         visible = o.optBoolean("visible", true),
                         locked = o.optBoolean("locked", false),
-                        expanded = o.optBoolean("expanded", true)
+                        expanded = o.optBoolean("expanded", true),
+                        animated = o.optBoolean("animated", false),
+                        celKeys = o.optJSONArray("keys")?.let { ka ->
+                            (0 until ka.length()).mapNotNull { k ->
+                                ka.optJSONArray(k)?.let { p -> p.optInt(0) to p.optInt(1, -1) }
+                            }
+                        } ?: emptyList()
                     )
                 )
             }
@@ -884,6 +902,7 @@ class ProjectStore(private val context: Context) {
                     put("visible", group.visible)
                     put("locked", group.locked)
                     put("expanded", group.expanded)
+                    putAnimation(this, group)
                 }
             )
         }
@@ -1196,7 +1215,7 @@ class ProjectStore(private val context: Context) {
             }
             val group = groups[layer.groupId]
             if (group != null && (!group.visible || group.opacity <= 0.002f)) continue
-            if (!layer.visible || layer.opacity <= 0.002f) continue
+            if (!layer.visible || layer.offFrame || layer.opacity <= 0.002f) continue
             // A visible layer can still be swapped out (for example right after
             // it is shown and before the next composite). Sample its file at
             // thumbnail resolution instead of leaving the preview blank.

@@ -65,6 +65,16 @@ glass, and every gesture, button and default can be changed in Settings.
   (opposite, split, analogous, triad and square schemes); eyedropper by holding the
   pen still; **ColorDrop** fills by dragging the colour chip onto the canvas.
 
+### Animation
+- A timeline along the bottom, like Clip Studio: each **animation folder** is
+  a row of cels across the frames, so a character and its background can
+  move separately. Drawing on an empty frame starts a new cel; cels can be
+  copied, reused, held for longer or blanked, and frames inserted or deleted.
+- Onion skins (earlier frames red, later ones green) and smooth playback at
+  4 to 30 frames per second.
+- Export as an animated GIF, an MP4 video, an animated WebP or a zip of PNG
+  frames.
+
 ### Tools
 - Selection (freehand, rectangle, oval, automatic) with copy, cut, paste and
   copy all layers; transform with free, distort (perspective) and warp modes;

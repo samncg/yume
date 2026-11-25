@@ -101,6 +101,13 @@ class EditorController(
                 group.locked = saved.locked
                 group.expanded = saved.expanded
                 groupIdMap[saved.id] = group.id
+                // An animation folder: its keys name cels by their place in the layer list.
+                if (saved.animated) {
+                    group.animated = true
+                    group.keys = saved.celKeys
+                        .map { (f, i) -> com.yume.app.engine.CelKey(f, engine.layers.getOrNull(i)?.id ?: 0L) }
+                        .sortedBy { it.frame }
+                }
             }
             project.layers.forEachIndexed { index, data ->
                 val layer = engine.layers[index]
@@ -108,6 +115,8 @@ class EditorController(
                 // Group children take their opacity from the group.
                 if (layer.groupId != 0L) layer.opacity = 1f
             }
+            // Each animation folder shows its cel for the saved frame.
+            engine.applyFrame()
             if (engine.layers.isNotEmpty()) {
                 val index = project.activeIndex.coerceIn(0, engine.layers.size - 1)
                 engine.selectLayer(engine.layers[index].id)
@@ -530,6 +539,13 @@ class EditorController(
                 val scratch = java.io.File(store.cacheRoot(), "exports").apply { mkdirs() }
                 com.yume.app.data.Exporter.writeOra(session, store.projectDir(projectId), out, scratch)
             }
+            com.yume.app.data.ExportFormat.AnimGif, com.yume.app.data.ExportFormat.AnimMp4,
+            com.yume.app.data.ExportFormat.AnimWebp, com.yume.app.data.ExportFormat.AnimPngs -> {
+                val scratch = java.io.File(store.cacheRoot(), "exports").apply { mkdirs() }
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.yume.app.data.AnimationExport.write(session, format, out, scratch)
+                }
+            }
             com.yume.app.data.ExportFormat.Timelapse -> {
                 val tmp = java.io.File(store.cacheRoot(), "exports/timelapse-tmp.mp4").apply { parentFile?.mkdirs() }
                 val ok = com.yume.app.data.Exporter.encodeTimelapse(timelapseDir(), tmp)
@@ -568,7 +584,7 @@ class EditorController(
         scope.launch {
             val dir = java.io.File(store.cacheRoot(), "exports").apply { mkdirs() }
             // Old shares are no longer needed once a new one is made.
-            dir.listFiles()?.forEach { if (it.name != "timelapse-tmp.mp4") it.delete() }
+            dir.listFiles()?.forEach { if (it.name != "timelapse-tmp.mp4" && it.name != "animation-tmp.mp4") it.delete() }
             val file = java.io.File(dir, exportName(format))
             val ok = runCatching { java.io.FileOutputStream(file).use { writeFormat(session, format, it) } }.getOrDefault(false)
             _busy.value = false

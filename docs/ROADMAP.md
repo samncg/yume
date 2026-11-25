@@ -23,7 +23,9 @@ with those apps (November 2026). Unchecked items are not built yet.
 
 ## Bigger features
 
-- [ ] **Animation**: frames, onion skins, playback, and GIF or video export.
+- [x] **Animation**: a cel timeline (animation folders, as in Clip Studio),
+      onion skins, playback, and GIF, MP4, WebP or PNG-sequence export.
+- [ ] Animation: dragging keys on the timeline, per-frame timing, audio.
 - [ ] **Vector layers** (Clip Studio): line art whose strokes can be reshaped
       and re-thinned after drawing.
 - [ ] **Comic tools** (Clip Studio): panel borders, screentones, speech

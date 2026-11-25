@@ -277,7 +277,7 @@ object Psd {
             records.add(
                 Record(
                     bounds, chans, keyOf(layer.blend), (layer.opacity * 255f).toInt().coerceIn(0, 255),
-                    layer.clipping, !layer.visible, layer.name, 0, maskRect, !layer.maskEnabled
+                    layer.clipping, !layer.visible || layer.offFrame, layer.name, 0, maskRect, !layer.maskEnabled
                 )
             )
         }

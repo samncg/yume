@@ -10,7 +10,9 @@ import android.graphics.RectF
 /** Category of an edit, used to pick an icon in the history panel. */
 enum class EditKind {
     Stroke, Erase, LayerAdd, LayerDelete, LayerMerge, LayerDuplicate,
-    LayerClear, LayerOrder, LayerFill, LayerMask, Opacity, Transform, Adjust, Import
+    LayerClear, LayerOrder, LayerFill, LayerMask, Opacity, Transform, Adjust, Import,
+    /** Animation: frames, cels and their timing. */
+    Timeline
 }
 
 
@@ -116,7 +118,9 @@ data class DocumentState(
     val layers: List<LayerState>,
     val groups: List<GroupState>,
     val activeIndex: Int,
-    val activeGroupId: Long = 0L
+    val activeGroupId: Long = 0L,
+    /** The animation's length in frames (0: not recorded, leave as is). */
+    val frameCount: Int = 0
 )
 
 /**

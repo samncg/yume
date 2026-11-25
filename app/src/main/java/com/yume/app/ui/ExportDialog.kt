@@ -28,7 +28,10 @@ fun ExportDialog(
     controller: EditorController,
     width: Int,
     height: Int,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** Frames in the animation (1: a still picture, no animation formats). */
+    frames: Int = 1,
+    fps: Int = 12
 ) {
     val busy by controller.exporting.collectAsStateWithLifecycle()
     val savers = ExportFormat.entries.map { f ->
@@ -48,6 +51,7 @@ fun ExportDialog(
             DividerLine()
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for ((format, saver) in savers) {
+                    if (format.animation && frames < 2) continue
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(format.label, style = MaterialTheme.typography.bodyMedium, color = YumeColors.text)
@@ -60,6 +64,10 @@ fun ExportDialog(
                                 ExportFormat.Psd -> "Layers, groups and masks, for Photoshop and others"
                                 ExportFormat.Ora -> "Every layer, for other paint apps"
                                 ExportFormat.Timelapse -> "Replay of your painting"
+                                ExportFormat.AnimGif -> "$frames frames at $fps fps, loops; 256 colours, up to 800 px"
+                                ExportFormat.AnimMp4 -> "$frames frames at $fps fps; up to 1920 px, on white"
+                                ExportFormat.AnimWebp -> "$frames frames at $fps fps, loops; full colour with transparency"
+                                ExportFormat.AnimPngs -> "One PNG per frame, up to 4096 px"
                             }
                             Text(note, style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
                         }

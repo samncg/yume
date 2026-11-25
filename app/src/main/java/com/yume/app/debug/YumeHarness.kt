@@ -221,6 +221,8 @@ object YumeHarness {
                     out.append(scoreNpuBench(app))
                 } else if (only == "upbench") {
                     out.append(scoreUpBench(app))
+                } else if (only == "anim") {
+                    out.append(scoreAnim(app))
                 } else if (only == "folders") {
                     out.append(scoreFolders(app))
                 } else if (only == "guides") {
@@ -9694,6 +9696,210 @@ object YumeHarness {
                     opts.close()
                 }
             }
+        }
+        return out.toString()
+    }
+
+    /**
+     * Animation folders: cels on frames (holding until the next key), a stroke
+     * on a blank frame starting a cel, blank frames, duplicating, inserting
+     * and deleting frames, undo, and the timeline surviving a save.
+     */
+    private fun scoreAnim(app: YumeApp): String {
+        val out = StringBuilder()
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        val made = ArrayList<String>()
+        try {
+            val w = 300
+            val h = 200
+            val e = DrawingEngine(w, h)
+            e.backgroundColor = BG
+            e.newLayer("BG")
+            val s = DrawingSession("anim", "A", e, History())
+            identityView(s, w, h)
+            s.presets = com.yume.app.engine.BrushLibrary.defaults
+            s.assist = 0f
+            s.quickShapeEnabled = false
+            val pen = s.presets.first { it.id == "technical-pen" }
+            pick(s, pen, pen.category)
+            s.setBrushSize(12f)
+            s.runCommands()
+            fun dot(x: Float, y: Float) {
+                s.pushInput(InputEvent.Down(0, x, y, 1f, 0f, false, false))
+                s.pushInput(InputEvent.Move(0, floatArrayOf(x + 4f), floatArrayOf(y), floatArrayOf(1f), 0f))
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands()
+            }
+            fun inked(x: Int, y: Int): Boolean {
+                e.compositeAll()
+                val p = e.compositePixel(x, y)
+                return ((p shr 16) and 255) < 128
+            }
+            // What frame [f] shows at the two spots.
+            fun frame(f: Int): String {
+                s.setFrame(f); s.runCommands()
+                return "${if (inked(52, 50)) "A" else "-"}${if (inked(152, 150)) "B" else "-"}"
+            }
+            s.newAnimationFolder(); s.runCommands()
+            val g = e.groups.first { it.animated }
+            val made1 = e.frameCount == com.yume.app.engine.DEFAULT_FRAMES && g.keys.size == 2 && g.keys[1].celId == 0L && e.activeLayer?.groupId == g.id &&
+                s.uiState.value.let { s.publishIfNeeded(); s.uiState.value.tracks.size == 1 }
+            dot(50f, 50f)
+            s.setFrame(3); s.runCommands()
+            dot(150f, 150f)
+            // On ones: (0 A) (1 blank) (3 B) (4 blank).
+            val autoCel = g.keys.map { it.frame } == listOf(0, 1, 3, 4) && e.layers.count { it.groupId == g.id } == 2
+            val ones = frame(0) == "A-" && frame(2) == "--" && frame(3) == "-B" && frame(4) == "--"
+            s.removeKey(g.id, 4); s.runCommands()
+            val held = frame(4) == "-B" && frame(9) == "-B"
+            out.append("anim: new folder ${pass(made1)}, drawing on an empty frame starts a cel ${pass(autoCel)}, " +
+                "new cels on ones ${pass(ones)}, a removed blank lets the cel hold ${pass(held)} (${frame(0)} ${frame(2)} ${frame(3)} ${frame(9)})\n")
+            // Blank, undo, duplicate.
+            s.blankFrame(g.id, 6); s.runCommands()
+            val blank = frame(6) == "--" && frame(5) == "-B"
+            s.undo(); s.runCommands()
+            val undone = frame(6) == "-B"
+            s.duplicateCel(g.id, 8); s.runCommands()
+            val k8 = g.keys.firstOrNull { it.frame == 8 }
+            val dup = k8 != null && k8.celId != 0L && k8.celId != g.keys.first { it.frame == 3 }.celId && frame(8) == "-B" && frame(9) == "--"
+            out.append("anim: blank frame ${pass(blank)}, undo ${pass(undone)}, duplicate cel ${pass(dup)}\n")
+            // Insert and delete frames.
+            val n0 = e.frameCount
+            s.insertFrame(1); s.runCommands()
+            val ins = e.frameCount == n0 + 1 && g.keys.map { it.frame } == listOf(0, 2, 4, 9, 10) && frame(3) == "--" && frame(4) == "-B"
+            s.deleteFrame(1); s.runCommands()
+            val del = e.frameCount == n0 && g.keys.map { it.frame } == listOf(0, 1, 3, 8, 9)
+            s.removeKey(g.id, 8); s.runCommands()
+            val removed = g.keys.map { it.frame } == listOf(0, 1, 3, 9) && frame(8) == "-B" && frame(9) == "--"
+            out.append("anim: insert frame ${pass(ins)}, delete frame ${pass(del)}, remove key ${pass(removed)}\n")
+            // The whole timeline undoes and redoes as structure.
+            val keysNow = g.keys
+            s.newCel(g.id, 10); s.runCommands()
+            s.undo(); s.runCommands()
+            val undoCel = g.keys == keysNow
+            s.redo(); s.runCommands()
+            val redoCel = g.keys.any { it.frame == 10 && it.celId != 0L } && g.keys.any { it.frame == 11 && it.celId == 0L }
+            out.append("anim: new cel undo ${pass(undoCel)}, redo ${pass(redoCel)}\n")
+            // Saved and read back: the folder, its keys (by layer position) and the length.
+            s.setFps(8); s.setFrame(3); s.runCommands()
+            val store = app.projectStore
+            val proj = store.createProject("harness-anim", w, h, BG)
+            made.add(proj.id)
+            store.saveProject(proj.id, s.snapshotNow())
+            val loaded = store.loadProject(proj.id)
+            val lg = loaded?.groups?.firstOrNull { it.animated }
+            val keysByIndex = g.keys.map { k -> k.frame to if (k.celId == 0L) -1 else e.indexOf(k.celId) }
+            val e2 = DrawingEngine(w, h)
+            e2.loadExtras(loaded?.extras)
+            val saved = lg != null && lg.celKeys == keysByIndex && e2.frameCount == e.frameCount && e2.fps == 8 && e2.currentFrame == 3
+            out.append("anim: timeline survives a save ${pass(saved)}\n")
+            // Exports: three frames (red, green, blue) decoded back by Android itself.
+            run {
+                val ew = 200
+                val eh = 150
+                val x = DrawingEngine(ew, eh)
+                x.backgroundColor = 0xFFFFFFFF.toInt()
+                x.newLayer("BG")
+                val xs = DrawingSession("animx", "X", x, History())
+                xs.newAnimationFolder(); xs.runCommands()
+                val g2 = x.groups.first { it.animated }
+                val colors = intArrayOf(0xFFE02020.toInt(), 0xFF20C040.toInt(), 0xFF2040E0.toInt())
+                val cels = ArrayList<Long>()
+                cels.add(x.activeLayer!!.id)
+                for (i in 1..2) { xs.newCel(g2.id, i); xs.runCommands(); cels.add(x.activeLayer!!.id) }
+                for ((i, id) in cels.withIndex()) {
+                    val l = x.layerById(id)!!
+                    l.tiles.fillRect(android.graphics.Rect(20, 20, 180, 130), colors[i])
+                    l.touch()
+                }
+                xs.setFrameCount(3); xs.setFps(10); xs.runCommands()
+                x.markDirtyAll(); x.compositeAll()
+                fun near(p: Int, c: Int, tol: Int): Boolean =
+                    kotlin.math.abs(((p shr 16) and 255) - ((c shr 16) and 255)) <= tol &&
+                        kotlin.math.abs(((p shr 8) and 255) - ((c shr 8) and 255)) <= tol &&
+                        kotlin.math.abs((p and 255) - (c and 255)) <= tol
+                val scratch = java.io.File(app.cacheDir, "animx").apply { mkdirs() }
+                fun export(f: com.yume.app.data.ExportFormat): ByteArray {
+                    val bo = java.io.ByteArrayOutputStream()
+                    val ok = com.yume.app.data.AnimationExport.write(xs, f, bo, scratch)
+                    return if (ok) bo.toByteArray() else ByteArray(0)
+                }
+                // GIF: three frames of 10 cs, each its colour.
+                val gif = export(com.yume.app.data.ExportFormat.AnimGif)
+                @Suppress("DEPRECATION")
+                val movie = if (gif.isEmpty()) null else android.graphics.Movie.decodeByteArray(gif, 0, gif.size)
+                var gifOk = movie != null && movie.duration() == 300
+                if (movie != null) for (i in 0..2) {
+                    val bmp = Bitmap.createBitmap(movie.width(), movie.height(), Bitmap.Config.ARGB_8888)
+                    @Suppress("DEPRECATION") movie.setTime(i * 100 + 50)
+                    @Suppress("DEPRECATION") movie.draw(Canvas(bmp), 0f, 0f)
+                    if (!near(bmp.getPixel(100, 75), colors[i], 10) || !near(bmp.getPixel(5, 5), 0xFFFFFFFF.toInt(), 10)) gifOk = false
+                    bmp.recycle()
+                }
+                // WebP: three ANMF frames; the first decodes as a still; it is animated.
+                val webp = export(com.yume.app.data.ExportFormat.AnimWebp)
+                var anmf = 0
+                run {
+                    var q = 12
+                    while (q + 8 <= webp.size) {
+                        val id = String(webp, q, 4, Charsets.US_ASCII)
+                        val size = (webp[q + 4].toInt() and 255) or ((webp[q + 5].toInt() and 255) shl 8) or
+                            ((webp[q + 6].toInt() and 255) shl 16) or ((webp[q + 7].toInt() and 255) shl 24)
+                        if (id == "ANMF") anmf++
+                        q += 8 + size + (size and 1)
+                    }
+                }
+                val webpFirst = if (webp.isEmpty()) null else BitmapFactory.decodeByteArray(webp, 0, webp.size)
+                val animated = webp.isNotEmpty() && runCatching {
+                    android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(webp))) is android.graphics.drawable.AnimatedImageDrawable
+                }.getOrDefault(false)
+                val webpOk = anmf == 3 && webpFirst != null && near(webpFirst.getPixel(100, 75), colors[0], 12) && animated
+                // MP4: three frames, each its colour.
+                val mp4 = export(com.yume.app.data.ExportFormat.AnimMp4)
+                val mf = java.io.File(scratch, "check.mp4").also { it.writeBytes(mp4) }
+                var mp4Ok = mp4.isNotEmpty()
+                var mp4Info = ""
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(mf.absolutePath)
+                    val count = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
+                    if (count != 3) mp4Ok = false
+                    mp4Info = "count $count"
+                    for (i in 0..((count ?: 3) - 1).coerceIn(0, 5)) {
+                        val fb = runCatching { r.getFrameAtIndex(i) }.getOrNull()
+                        val px = fb?.getPixel(fb.width / 2, fb.height / 2)
+                        mp4Info += " " + (px?.let { Integer.toHexString(it) } ?: "null")
+                        if (i <= 2 && (fb == null || !near(px!!, colors[i], 40))) mp4Ok = false
+                        fb?.recycle()
+                    }
+                } catch (t: Throwable) { mp4Ok = false } finally { r.release(); mf.delete() }
+                // PNG zip: three exact frames.
+                val zip = export(com.yume.app.data.ExportFormat.AnimPngs)
+                var pngs = 0
+                var pngOk = zip.isNotEmpty()
+                java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zip)).use { zi ->
+                    while (true) {
+                        val entry = zi.nextEntry ?: break
+                        val b = BitmapFactory.decodeStream(zi)
+                        if (b == null || b.getPixel(100, 75) != colors[pngs] || entry.name != "frame_%04d.png".format(pngs + 1)) pngOk = false
+                        b?.recycle()
+                        pngs++
+                    }
+                }
+                pngOk = pngOk && pngs == 3
+                val restored = x.currentFrame == 2
+                out.append("anim export: GIF ${pass(gifOk)} (${gif.size} B), WebP ${pass(webpOk)} ($anmf frames, ${webp.size} B), " +
+                    "MP4 ${pass(mp4Ok)} (${mp4.size} B, $mp4Info), PNG zip ${pass(pngOk)}, frame put back ${pass(restored)}\n")
+                scratch.deleteRecursively()
+            }
+        } catch (t: Throwable) {
+            out.append("anim: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
+            Log.e(TAG, "anim", t)
+        } finally {
+            made.forEach { runCatching { app.projectStore.deleteProject(it) } }
+            TileStoreConfig.useSparseLayers = oldS
         }
         return out.toString()
     }

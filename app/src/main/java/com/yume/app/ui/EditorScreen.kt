@@ -132,6 +132,16 @@ fun EditorScreen(
     ) { uri -> if (uri != null) controller.setReference(uri) }
     val reference by controller.reference.collectAsStateWithLifecycle()
     var exportOpen by remember { mutableStateOf(false) }
+    // The animation timeline along the bottom (opened from Actions).
+    var timelineOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // An animated document opens with its timeline showing.
+    var timelineAuto by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.tracks.isNotEmpty()) {
+        if (state.tracks.isNotEmpty() && !timelineAuto) {
+            timelineAuto = true
+            timelineOpen = true
+        }
+    }
     val shareContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(controller) {
         controller.shareRequests.collect { (uri, mime) ->
@@ -205,6 +215,20 @@ fun EditorScreen(
                 onPickColor = { session.chooseColor(it) },
                 onClose = { controller.clearReference() },
                 topInset = barBottom
+            )
+        }
+
+        if (timelineOpen && state.chromeVisible && state.tracks.isNotEmpty()) {
+            TimelineBar(
+                state = state,
+                session = session,
+                onClose = { timelineOpen = false },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = if (isCompact()) 76.dp else 12.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 1100.dp)
             )
         }
 
@@ -350,6 +374,11 @@ fun EditorScreen(
                                     },
                                     hasReference = reference != null,
                                     overflowTools = overflowTools,
+                                    onTimeline = {
+                                        if (state.tracks.isEmpty()) session.newAnimationFolder()
+                                        timelineOpen = true
+                                        panel = null
+                                    },
                                     onPickTool = { t ->
                                         // Like the toolbar: a hidden tool is chosen with
                                         // one tap, and a second tap opens its settings.
@@ -654,7 +683,10 @@ fun EditorScreen(
         }
 
         if (exportOpen) {
-            ExportDialog(controller, state.width, state.height, onDismiss = { exportOpen = false })
+            ExportDialog(
+                controller, state.width, state.height, onDismiss = { exportOpen = false },
+                frames = if (state.tracks.isEmpty()) 1 else state.frameCount, fps = state.fps
+            )
         }
 
         val textAt by session.textRequest.collectAsStateWithLifecycle()
@@ -734,6 +766,7 @@ private fun PanelHost(
     hasReference: Boolean = false,
     onExportDialog: () -> Unit = {},
     overflowTools: List<Tool> = emptyList(),
+    onTimeline: () -> Unit = {},
     onPickTool: (Tool) -> Unit = {}
 ) {
     when (panel) {
@@ -762,6 +795,7 @@ private fun PanelHost(
             onSettings = { SettingsHost.open = true },
             onExport = onExportDialog,
             onSave = { controller.save() },
+            onTimeline = onTimeline,
             onCanvasCopy = { w, h, scale, center ->
                 controller.canvasCopy(w, h, scale, center) { id ->
                     if (id != null) onOpenProject(id)

@@ -114,6 +114,15 @@ class DrawingEngine(val width: Int, val height: Int) {
         put("mirror", symmetryMirror)
         put("strokes", strokeCount)
         put("timeMs", activeMs)
+        if (frameCount > 1 || isAnimated) put("anim", org.json.JSONObject().apply {
+            put("frames", frameCount)
+            put("fps", fps)
+            put("frame", currentFrame)
+            put("onion", onionSkin)
+            put("onionBefore", onionBefore)
+            put("onionAfter", onionAfter)
+            put("onionOpacity", onionOpacity.toDouble())
+        })
     }.toString()
 
     fun loadExtras(json: String?) {
@@ -122,6 +131,15 @@ class DrawingEngine(val width: Int, val height: Int) {
         guides.load(o.optJSONObject("guides"))
         symmetryRadial = o.optInt("radial", 0).let { if (it < 2) 0 else it.coerceAtMost(32) }
         patternMode = o.optInt("pattern", 0).coerceIn(0, 3)
+        o.optJSONObject("anim")?.let { a ->
+            frameCount = a.optInt("frames", 1).coerceIn(1, MAX_FRAMES)
+            fps = a.optInt("fps", 12).coerceIn(1, 60)
+            currentFrame = a.optInt("frame", 0).coerceIn(0, frameCount - 1)
+            onionSkin = a.optBoolean("onion", false)
+            onionBefore = a.optInt("onionBefore", 1).coerceIn(0, 5)
+            onionAfter = a.optInt("onionAfter", 1).coerceIn(0, 5)
+            onionOpacity = a.optDouble("onionOpacity", 0.35).toFloat().coerceIn(0.05f, 1f)
+        }
         symmetryMirror = o.optBoolean("mirror", false)
         strokeCount = o.optLong("strokes", 0L).coerceAtLeast(0L)
         activeMs = o.optLong("timeMs", 0L).coerceAtLeast(0L)
@@ -274,7 +292,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         val aboveCovered = aboveTiles != null && aboveFrom in 1..layers.size &&
             aboveBuilt.contains(tk)
         for ((i, l) in layers.withIndex()) {
-            if (!l.visible || l === active) continue
+            if (!l.shown || l === active) continue
             if (belowCovered && i < belowFrom) continue
             if (aboveCovered && i >= aboveFrom) continue
             val st = l.tiles as? SparseTileStore
@@ -705,16 +723,24 @@ class DrawingEngine(val width: Int, val height: Int) {
         )
         groups.add(copyGroup)
         val copies = ArrayList<Layer>()
+        val copyOf = HashMap<Long, Long>()
         for (m in members) {
             val c = duplicateLayer(m.id) ?: continue
             layers.remove(c)
             c.groupId = copyGroup.id
             copies.add(c)
+            copyOf[m.id] = c.id
+        }
+        // An animation folder's copy plays the same timeline with its own cels.
+        if (group.animated) {
+            copyGroup.animated = true
+            copyGroup.keys = group.keys.map { k -> if (k.celId == 0L) k else CelKey(k.frame, copyOf[k.celId] ?: 0L) }
         }
         val at = (layers.indexOfLast { it.groupId == id } + 1).coerceAtLeast(top + 1).coerceAtMost(layers.size)
         layers.addAll(at, copies)
         activeGroupId = copyGroup.id
         activeIndex = at + copies.size - 1
+        applyFrame()
         markDirtyAll()
         return true
     }
@@ -1041,7 +1067,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         if (!TileStoreConfig.flatComposite) return false
         if (belowTiles != null || aboveTiles != null || preview != null) return false
         for (l in layers) {
-            if (!l.visible) continue
+            if (!l.shown) continue
             val t = l.tiles as? SparseTileStore ?: return false
             if (!t.isFlatTile(tx, ty)) return false
             if (l.maskEnabled && l.hasMask) {
@@ -1522,7 +1548,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         val solo = soloLayerId
         if (solo != null) {
             val layer = layerById(solo)
-            if (layer != null && layer.visible) drawLayerInto(c, layer, rect, null)
+            if (layer != null && layer.shown) drawLayerInto(c, layer, rect, null)
             c.restoreToCount(checkpoint)
             return
         }
@@ -1595,7 +1621,7 @@ class DrawingEngine(val width: Int, val height: Int) {
                 while (i > from) {
                     if (CompositeProfile.enabled) CompositeProfile.cullScans++
                     val l = layers[i]
-                    if (l.visible && l.opacity >= 0.999f && l.blend == LayerBlend.Normal &&
+                    if (l.shown && l.opacity >= 0.999f && l.blend == LayerBlend.Normal &&
                         !(l.maskEnabled && l.hasMask) && !l.clipping && l.groupId == 0L &&
                         (preview?.covers(l.id) != true) &&
                         l.tiles.isTileOpaque(tx, ty)
@@ -1627,7 +1653,7 @@ class DrawingEngine(val width: Int, val height: Int) {
                     var inner: PixelSource? = null
                     for (k in i until end) {
                         val child = layers[k]
-                        if (!child.visible || child.opacity <= 0.002f) continue
+                        if (!child.shown || child.opacity <= 0.002f) continue
                         drawLayerInto(gc, child, rect, inner)
                         inner = child.tiles
                     }
@@ -1638,12 +1664,12 @@ class DrawingEngine(val width: Int, val height: Int) {
                     // other. The isolated buffer above still serves as the
                     // base for a layer clipped to the group.
                     val passThrough = group.blend == LayerBlend.Normal &&
-                        (i until end).any { k -> layers[k].visible && layers[k].blend != LayerBlend.Normal }
+                        (i until end).any { k -> layers[k].shown && layers[k].blend != LayerBlend.Normal }
                     if (passThrough) {
                         var pBase: PixelSource? = null
                         for (k in i until end) {
                             val child = layers[k]
-                            if (!child.visible || child.opacity <= 0.002f) continue
+                            if (!child.shown || child.opacity <= 0.002f) continue
                             drawLayerInto(c, child, rect, pBase, group.opacity)
                             pBase = child.tiles
                         }
@@ -1658,7 +1684,7 @@ class DrawingEngine(val width: Int, val height: Int) {
                 }
                 i = end
             } else {
-                if (layer.visible && layer.opacity > 0.002f) {
+                if (layer.shown && layer.opacity > 0.002f) {
                     drawLayerInto(c, layer, rect, base)
                     base = layer.tiles
                 }
@@ -2223,7 +2249,8 @@ class DrawingEngine(val width: Int, val height: Int) {
         layers = layers.map { LayerState(it, it.props()) },
         groups = groups.map { it.snapshot() },
         activeIndex = activeIndex,
-        activeGroupId = activeGroupId
+        activeGroupId = activeGroupId,
+        frameCount = frameCount
     )
 
     fun restoreState(state: DocumentState) {
@@ -2239,7 +2266,80 @@ class DrawingEngine(val width: Int, val height: Int) {
         }
         activeIndex = state.activeIndex.coerceIn(0, max(0, layers.size - 1))
         activeGroupId = if (groups.any { it.id == state.activeGroupId }) state.activeGroupId else 0L
+        if (state.frameCount > 0) {
+            frameCount = state.frameCount
+            currentFrame = currentFrame.coerceIn(0, frameCount - 1)
+        }
+        applyFrame()
         markDirtyAll()
+    }
+
+    // ------------------------------------------------------------- animation
+
+    /** Frames in the animation (1 while the document is a still picture). */
+    @Volatile var frameCount: Int = 1
+
+    /** Playback speed, frames per second. */
+    @Volatile var fps: Int = 12
+
+    /** The frame being shown and edited (0-based). */
+    @Volatile var currentFrame: Int = 0
+
+    /** The document has animation folders. */
+    val isAnimated: Boolean get() = groups.any { it.animated }
+
+    /** The cel [group] shows on [frame] (its last key at or before it); 0 = none. */
+    fun exposedCel(group: LayerGroup, frame: Int = currentFrame): Long {
+        var id = 0L
+        for (k in group.keys) {
+            if (k.frame > frame) break
+            id = k.celId
+        }
+        return id
+    }
+
+    /**
+     * Shows each animation folder's cel for the current frame and hides its
+     * other cels. True (and the canvas marked for redrawing) when that
+     * changed anything.
+     */
+    fun applyFrame(): Boolean {
+        var changed = false
+        for (l in layers) {
+            val g = if (l.groupId == 0L) null else groupById(l.groupId)
+            val off = g != null && g.animated && exposedCel(g) != l.id
+            if (l.offFrame != off) {
+                l.offFrame = off
+                changed = true
+                // Only where the cel has pixels needs compositing again.
+                markLayerDirty(l)
+            }
+        }
+        return changed
+    }
+
+    /** Onion skins: earlier frames tinted red, later ones green, around the frame being drawn. */
+    @Volatile var onionSkin: Boolean = false
+    @Volatile var onionBefore: Int = 1
+    @Volatile var onionAfter: Int = 1
+    @Volatile var onionOpacity: Float = 0.35f
+
+    /**
+     * Frame [frame] composited like the canvas (groups, masks, clipping,
+     * blend modes), as a picture with long edge [maxPx]. The engine is left
+     * on that frame: callers put their own frame back.
+     */
+    fun renderFrame(frame: Int, maxPx: Int): Bitmap? {
+        setFrame(frame)
+        var guard = 0
+        while (flush() && guard++ < 100_000) Unit
+        return compositeThumb(maxPx)
+    }
+
+    /** Goes to [frame] (clamped to the animation). */
+    fun setFrame(frame: Int): Boolean {
+        currentFrame = frame.coerceIn(0, max(0, frameCount - 1))
+        return applyFrame()
     }
 
     // ------------------------------------------------------------- selection
@@ -2335,7 +2435,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         if (sparseMode) return 0
         var n = 2
         for (layer in layers) {
-            if (!layer.visible) continue
+            if (!layer.shown) continue
             n++
             if (layer.maskEnabled && layer.hasMask) n++
         }
@@ -2349,7 +2449,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         var n = 2
         for (entry in state.layers) {
             val layer = entry.layer
-            if (!layer.visible) continue
+            if (!layer.shown) continue
             n++
             if (layer.maskEnabled && layer.hasMask) n++
         }
@@ -2407,7 +2507,7 @@ class DrawingEngine(val width: Int, val height: Int) {
             if (total <= budget) break
             val bytes = layer.tiles.residentBytes()
             if (bytes <= 0L) continue
-            if (layer.visible || layer.id == activeId) continue
+            if (layer.shown || layer.id == activeId) continue
             val file = write(layer) ?: continue
             total -= bytes
             layer.tiles.releaseToDisk(file)

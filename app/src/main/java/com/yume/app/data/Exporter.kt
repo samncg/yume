@@ -56,7 +56,14 @@ enum class ExportFormat(val label: String, val ext: String, val mime: String, va
     Pdf("PDF", "pdf", "application/pdf"),
     Psd("Photoshop (layers)", "psd", "image/vnd.adobe.photoshop"),
     Ora("OpenRaster (layers)", "ora", "image/openraster"),
-    Timelapse("Timelapse video", "mp4", "video/mp4")
+    Timelapse("Timelapse video", "mp4", "video/mp4"),
+    AnimGif("Animated GIF", "gif", "image/gif"),
+    AnimMp4("Animation video (MP4)", "mp4", "video/mp4"),
+    AnimWebp("Animated WebP", "webp", "image/webp"),
+    AnimPngs("Animation frames (PNG zip)", "zip", "application/zip");
+
+    /** Needs an animation (the export dialog shows it only then). */
+    val animation: Boolean get() = this == AnimGif || this == AnimMp4 || this == AnimWebp || this == AnimPngs
 }
 
 /**

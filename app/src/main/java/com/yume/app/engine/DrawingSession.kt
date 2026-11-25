@@ -76,6 +76,8 @@ data class LayerSnapshotData(
     val maskFile: File? = null,
     val maskEnabled: Boolean = true,
     val groupId: Long = 0L,
+    /** A cel not on the current frame: visible, but not drawn now. */
+    val offFrame: Boolean = false,
     /** Source file for a non-resident layer, so it can be saved without decoding. */
     val file: File? = null,
     /** Resident sparse store that still needs assembling for a PNG write. */
@@ -87,6 +89,17 @@ data class LayerSnapshotData(
     val maskStore: TileStore? = null
 )
 
+/** Frames a new animation starts with (one second at 12 fps). */
+const val DEFAULT_FRAMES = 12
+
+/** Onion skins are drawn from a picture this big (long edge). */
+private const val ONION_MAX_PX = 1600f
+
+/** Playback frames: all of them fit in about this much memory, each between these sizes. */
+private const val PLAY_BUDGET_BYTES = 300L * 1024 * 1024
+private const val PLAY_MIN_PX = 320
+private const val PLAY_MAX_PX = 1600
+
 data class GroupSnapshotData(
     val id: Long,
     val name: String,
@@ -94,7 +107,11 @@ data class GroupSnapshotData(
     val blend: LayerBlend,
     val visible: Boolean,
     val locked: Boolean,
-    val expanded: Boolean
+    val expanded: Boolean,
+    /** An animation folder (its layers are cels). */
+    val animated: Boolean = false,
+    /** Its timeline: (frame, index of the cel in the layer list; -1 = blank). */
+    val celKeys: List<Pair<Int, Int>> = emptyList()
 )
 
 data class DocumentSnapshot(
@@ -1042,6 +1059,16 @@ class DrawingSession(
     // --------------------------------------------------------------- input
 
     private fun handle(event: InputEvent): Boolean {
+        // A touch while the animation plays only stops it.
+        if (playing && event is InputEvent.Down) {
+            stopPlaybackInternal()
+            playSwallow = true
+            return true
+        }
+        if (playSwallow) {
+            if (event is InputEvent.Up || event is InputEvent.CancelStroke) playSwallow = false
+            if (event !is InputEvent.Gesture) return true
+        }
         val doc = FloatArray(2)
         return when (event) {
             is InputEvent.Down -> {
@@ -1675,8 +1702,9 @@ class DrawingSession(
         tilt: Float,
         eraserButton: Boolean
     ) {
+        celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!layer.visible) return
+        if (!layer.shown) return
         if (!editable(layer)) return
         if (blockedByPreview()) return
 
@@ -2131,7 +2159,7 @@ class DrawingSession(
      * keep working while the pen is held still. True while there is motion.
      */
     fun tickFrame(): Boolean {
-        var work = false
+        var work = playing
         if (editShape != null) {
             val p = shapePreview
             val e = editShape
@@ -2235,8 +2263,9 @@ class DrawingSession(
     private var shapePressure = 1f
 
     private fun beginShape(x: Float, y: Float, pressure: Float) {
+        celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!layer.visible || !editable(layer)) return
+        if (!layer.shown || !editable(layer)) return
         if (blockedByPreview()) return
         val brush = presets.firstOrNull { it.id == activePresetId && it.category == BrushCategory.Brush }
             ?: presets.firstOrNull { it.category == BrushCategory.Brush } ?: return
@@ -3058,8 +3087,9 @@ class DrawingSession(
     }
 
     private fun fillAtWork(fx: Float, fy: Float, fillColor: Int, compositeOnly: Boolean, onCapture: (TileCapture) -> Unit) {
+        celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!editable(layer)) return
+        if (!editable(layer) || layer.offFrame) return
         if (blockedByPreview()) return
         val x = fx.toInt()
         val y = fy.toInt()
@@ -4074,7 +4104,423 @@ class DrawingSession(
     fun selectLayer(id: Long) = post {
         if (adjusting) commitAdjustmentInternal()
         engine.selectLayer(id)
+        // A cel that is not on this frame: go to where it first shows, so
+        // what is drawn on it can be seen.
+        val layer = engine.layerById(id)
+        val g = layer?.let { engine.groupById(it.groupId) }
+        if (layer != null && layer.offFrame && g != null && g.animated) {
+            g.keys.firstOrNull { it.celId == id }?.let { engine.setFrame(it.frame) }
+        }
         requestState()
+    }
+
+    // ------------------------------------------------------------- animation
+
+    private fun timelineTracks(): List<TimelineTrack> {
+        if (!engine.isAnimated) return emptyList()
+        return engine.groups.filter { it.animated }
+            .sortedByDescending { g -> engine.layers.indexOfLast { it.groupId == g.id } }
+            .map { g ->
+                val cels = engine.layers.filter { it.groupId == g.id }
+                TimelineTrack(
+                    groupId = g.id,
+                    name = g.name,
+                    keys = g.keys,
+                    celNumbers = cels.withIndex().associate { (i, l) -> l.id to i + 1 },
+                    visible = g.visible,
+                    locked = g.locked,
+                    active = engine.activeLayer?.groupId == g.id
+                )
+            }
+    }
+
+    /**
+     * The timeline's cell for [frame] of folder [groupId] was tapped: go there
+     * and select the cel shown (on an empty frame, a cel of that folder, so
+     * the next stroke starts a new cel there).
+     */
+    fun focusTrack(groupId: Long, frame: Int) = post {
+        if (adjusting) commitAdjustmentInternal()
+        engine.setFrame(frame)
+        val g = animGroup(groupId)
+        if (g != null) {
+            val cel = engine.exposedCel(g)
+            val target = if (cel != 0L && engine.layerById(cel) != null) cel
+                else engine.layers.lastOrNull { it.groupId == g.id }?.id
+            if (target != null) engine.selectLayer(target)
+        }
+        touchProperties()
+        requestState()
+    }
+
+    /** [keys] with [frame] set to [cel] (0 = blank), tidied: sorted, no key repeating the one before. */
+    private fun keyed(keys: List<CelKey>, frame: Int, cel: Long): List<CelKey> =
+        tidyKeys(keys.filter { it.frame != frame } + CelKey(frame, cel))
+
+    /**
+     * [cel] on [frame] for that frame alone ("on ones"): unless the next frame
+     * has a key of its own, a blank follows, so a new drawing covers one
+     * frame. A longer hold comes from removing that blank.
+     */
+    private fun keyedOnOne(keys: List<CelKey>, frame: Int, cel: Long): List<CelKey> {
+        var k = keys.filter { it.frame != frame } + CelKey(frame, cel)
+        if (frame + 1 < engine.frameCount && keys.none { it.frame == frame + 1 }) k = k + CelKey(frame + 1, 0L)
+        return tidyKeys(k)
+    }
+
+    private fun tidyKeys(keys: List<CelKey>): List<CelKey> {
+        val out = ArrayList<CelKey>()
+        for (k in keys.sortedBy { it.frame }) {
+            if (k.frame < 0) continue
+            val prev = out.lastOrNull()?.celId ?: 0L
+            if (k.celId == prev) continue
+            out.add(k)
+        }
+        return out
+    }
+
+    /** Where a new cel of [g] goes: above its top layer, so the folder stays together. */
+    private fun celSlot(g: LayerGroup): Int = engine.layers.indexOfLast { it.groupId == g.id } + 1
+
+    private fun newCelLayer(g: LayerGroup): Layer {
+        val n = engine.layers.count { it.groupId == g.id } + 1
+        val cel = engine.newLayer("Cel $n", at = celSlot(g))
+        cel.groupId = g.id
+        return cel
+    }
+
+    /**
+     * Before painting in an animation folder on a frame where the selected
+     * cel is not shown: paint the cel that is (or a new one, on a blank frame).
+     */
+    private fun celForPainting() {
+        val layer = engine.activeLayer ?: return
+        if (!layer.offFrame) return
+        val g = engine.groupById(layer.groupId)?.takeIf { it.animated } ?: return
+        if (g.locked || !g.visible) return
+        val shown = engine.exposedCel(g)
+        if (shown != 0L && engine.layerById(shown) != null) {
+            engine.selectLayer(shown)
+            return
+        }
+        val before = engine.snapshotState()
+        val cel = newCelLayer(g)
+        g.keys = keyedOnOne(g.keys, engine.currentFrame, cel.id)
+        engine.applyFrame()
+        pushStructural(before, "New cel", EditKind.Timeline)
+    }
+
+    /** A new animation folder above the selected layer, with one cel on the first frame. */
+    fun newAnimationFolder() = post {
+        if (adjusting) commitAdjustmentInternal()
+        val before = engine.snapshotState()
+        if (engine.frameCount < 2) engine.frameCount = DEFAULT_FRAMES
+        val active = engine.activeLayer
+        val at = if (active == null) engine.layers.size
+            else if (active.groupId != 0L) engine.layers.indexOfLast { it.groupId == active.groupId } + 1
+            else engine.activeIndex + 1
+        val g = engine.newGroup("Animation ${engine.groups.count { it.animated } + 1}")
+        g.animated = true
+        val cel = engine.newLayer("Cel 1", at = at)
+        cel.groupId = g.id
+        g.keys = keyedOnOne(emptyList(), 0, cel.id)
+        engine.setFrame(0)
+        engine.selectLayer(cel.id)
+        pushStructural(before, "New animation folder", EditKind.Timeline)
+    }
+
+    /** Goes to [frame]; in an animation folder, the cel shown there is selected. */
+    fun setFrame(frame: Int) = post {
+        engine.setFrame(frame)
+        followCel()
+        touchProperties()
+        requestState()
+    }
+
+    private fun followCel() {
+        val active = engine.activeLayer ?: return
+        val g = engine.groupById(active.groupId)?.takeIf { it.animated } ?: return
+        val cel = engine.exposedCel(g)
+        if (cel != 0L && cel != active.id && engine.layerById(cel) != null) engine.selectLayer(cel)
+    }
+
+    private fun animGroup(id: Long): LayerGroup? = engine.groupById(id)?.takeIf { it.animated }
+
+    /** A timeline edit: one undo step, then the frame's cels shown and the right one selected. */
+    private inline fun timelineEdit(label: String, block: () -> Boolean) {
+        if (adjusting) commitAdjustmentInternal()
+        val before = engine.snapshotState()
+        if (!block()) return
+        engine.applyFrame()
+        followCel()
+        pushStructural(before, label, EditKind.Timeline)
+    }
+
+    /** A new, empty cel on [frame] of folder [groupId] (it holds until the next key). */
+    fun newCel(groupId: Long, frame: Int) = post {
+        timelineEdit("New cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val cel = newCelLayer(g)
+            g.keys = keyedOnOne(g.keys, frame, cel.id)
+            engine.setFrame(frame)
+            engine.selectLayer(cel.id)
+            true
+        }
+    }
+
+    /** A copy of the cel shown on [frame] (or the last one before it), keyed on [frame]. */
+    fun duplicateCel(groupId: Long, frame: Int) = post {
+        timelineEdit("Duplicate cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val src = g.keys.lastOrNull { it.frame <= frame && it.celId != 0L && engine.layerById(it.celId) != null }?.celId
+                ?: return@timelineEdit false
+            val copy = engine.duplicateLayer(src) ?: return@timelineEdit false
+            // The copy sits right above its source, inside the folder.
+            copy.name = "Cel ${engine.layers.count { it.groupId == g.id }}"
+            g.keys = keyedOnOne(g.keys, frame, copy.id)
+            engine.setFrame(frame)
+            engine.selectLayer(copy.id)
+            true
+        }
+    }
+
+    /** Nothing from folder [groupId] on [frame] (until its next key). */
+    fun blankFrame(groupId: Long, frame: Int) = post {
+        timelineEdit("Blank frame") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            g.keys = keyed(g.keys, frame, 0L)
+            true
+        }
+    }
+
+    /** Shows cel [celId] of folder [groupId] from [frame] on (reusing a drawing). */
+    fun exposeCel(groupId: Long, frame: Int, celId: Long) = post {
+        timelineEdit("Show cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            if (engine.layerById(celId)?.groupId != g.id) return@timelineEdit false
+            g.keys = keyed(g.keys, frame, celId)
+            true
+        }
+    }
+
+    /** Removes the key on [frame]: the cel before it holds on. */
+    fun removeKey(groupId: Long, frame: Int) = post {
+        timelineEdit("Remove key") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            if (g.keys.none { it.frame == frame }) return@timelineEdit false
+            g.keys = tidyKeys(g.keys.filter { it.frame != frame })
+            true
+        }
+    }
+
+    /** Moves the key on [from] to [to] (longer or shorter holds). */
+    fun moveKey(groupId: Long, from: Int, to: Int) = post {
+        timelineEdit("Move key") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val k = g.keys.firstOrNull { it.frame == from } ?: return@timelineEdit false
+            if (to == from || to < 0 || to >= engine.frameCount) return@timelineEdit false
+            g.keys = tidyKeys(g.keys.filter { it.frame != from && it.frame != to } + CelKey(to, k.celId))
+            true
+        }
+    }
+
+    /** A frame inserted before [at] in every folder (later keys move right). */
+    fun insertFrame(at: Int) = post {
+        timelineEdit("Insert frame") {
+            if (engine.frameCount >= MAX_FRAMES) return@timelineEdit false
+            for (g in engine.groups) if (g.animated) {
+                g.keys = tidyKeys(g.keys.map { if (it.frame >= at && it.frame > 0) CelKey(it.frame + 1, it.celId) else it })
+            }
+            engine.frameCount += 1
+            true
+        }
+    }
+
+    /** Frame [at] removed from every folder (later keys move left). */
+    fun deleteFrame(at: Int) = post {
+        timelineEdit("Delete frame") {
+            if (engine.frameCount <= 1) return@timelineEdit false
+            for (g in engine.groups) if (g.animated) {
+                // The cel keyed on the frame carries on from there, unless
+                // the next frame has a key of its own.
+                val next = g.keys.firstOrNull { it.frame == at + 1 }
+                val moved = g.keys.mapNotNull {
+                    when {
+                        it.frame < at -> it
+                        it.frame == at -> if (next == null) CelKey(at, it.celId) else null
+                        else -> CelKey(it.frame - 1, it.celId)
+                    }
+                }
+                g.keys = tidyKeys(moved)
+            }
+            engine.frameCount -= 1
+            engine.currentFrame = engine.currentFrame.coerceIn(0, engine.frameCount - 1)
+            true
+        }
+    }
+
+    /** The animation's length, in frames. */
+    fun setFrameCount(n: Int) = post {
+        timelineEdit("Animation length") {
+            val c = n.coerceIn(1, MAX_FRAMES)
+            if (c == engine.frameCount) return@timelineEdit false
+            engine.frameCount = c
+            engine.currentFrame = engine.currentFrame.coerceIn(0, c - 1)
+            true
+        }
+    }
+
+    fun setFps(value: Int) = post {
+        engine.fps = value.coerceIn(1, 60)
+        if (playing) playStart = android.os.SystemClock.uptimeMillis()
+        touchProperties()
+        requestState()
+    }
+
+    // ---- onion skins
+
+    fun setOnionSkin(on: Boolean, before: Int = engine.onionBefore, after: Int = engine.onionAfter, opacity: Float = engine.onionOpacity) = post {
+        engine.onionSkin = on
+        engine.onionBefore = before.coerceIn(0, 5)
+        engine.onionAfter = after.coerceIn(0, 5)
+        engine.onionOpacity = opacity.coerceIn(0.05f, 1f)
+        touchProperties()
+        requestState()
+    }
+
+    private var onionBitmap: Bitmap? = null
+    private var onionKey = ""
+
+    /**
+     * Render thread: the onion skins of the animation folder being drawn in,
+     * as a small picture of the whole canvas (null when off). Earlier cels are
+     * tinted red, later ones green, fainter the further away; rebuilt only when
+     * the frame, those cels or the settings change.
+     */
+    fun onionOverlay(): Bitmap? {
+        if (!engine.onionSkin || playing) return null
+        val g = engine.activeLayer?.let { engine.groupById(it.groupId) }?.takeIf { it.animated } ?: return null
+        val here = engine.exposedCel(g)
+        val picks = ArrayList<Triple<Layer, Int, Float>>()
+        val seen = HashSet<Long>().apply { add(here); add(0L) }
+        fun collect(dir: Int, count: Int, tint: Int) {
+            var f = engine.currentFrame
+            var found = 0
+            while (found < count) {
+                f += dir
+                if (f < 0 || f >= engine.frameCount) break
+                val id = engine.exposedCel(g, f)
+                if (id in seen) continue
+                seen.add(id)
+                val layer = engine.layerById(id) ?: continue
+                found++
+                picks.add(Triple(layer, tint, engine.onionOpacity * (1f - (found - 1) * 0.3f).coerceAtLeast(0.25f)))
+            }
+        }
+        collect(-1, engine.onionBefore, 0xFFE0383E.toInt())
+        collect(1, engine.onionAfter, 0xFF2FAF5A.toInt())
+        if (picks.isEmpty()) return null
+        val key = picks.joinToString { "${it.first.id}:${it.first.revision}:${it.second}:${it.third}" } + ":${engine.width}x${engine.height}"
+        if (key == onionKey && onionBitmap != null) return onionBitmap
+        val scale = minOf(1f, ONION_MAX_PX / maxOf(engine.width, engine.height).toFloat())
+        val bw = (engine.width * scale).toInt().coerceAtLeast(1)
+        val bh = (engine.height * scale).toInt().coerceAtLeast(1)
+        val bmp = onionBitmap?.takeIf { it.width == bw && it.height == bh }?.also { it.eraseColor(0) }
+            ?: run { onionBitmap?.recycle(); Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }
+        val c = Canvas(bmp)
+        c.scale(bw.toFloat() / engine.width, bh.toFloat() / engine.height)
+        // Furthest first, so the nearest frames sit on top.
+        for ((layer, tint, alpha) in picks.reversed()) {
+            val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN)
+                this.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+            }
+            layer.tiles.drawInto(c, p)
+        }
+        onionBitmap = bmp
+        onionKey = key
+        return bmp
+    }
+
+    // ---- playback
+
+    @Volatile var playing = false
+        private set
+    /** The rest of the touch that stopped playback is ignored. */
+    private var playSwallow = false
+    private var playFrames: Array<Bitmap?>? = null
+    private var playFramesKey = ""
+    @Volatile private var playStart = 0L
+
+    /** Plays the animation from small prepared frames (prepared again after edits), or stops it. */
+    fun togglePlayback() = post {
+        if (playing) stopPlaybackInternal() else startPlaybackInternal()
+    }
+
+    fun stopPlayback() = post { stopPlaybackInternal() }
+
+    private fun stopPlaybackInternal() {
+        if (!playing) return
+        playing = false
+        requestState()
+    }
+
+    private fun startPlaybackInternal() {
+        val n = engine.frameCount
+        if (n < 2 || engine.width <= 0) return
+        if (adjusting) commitAdjustmentInternal()
+        if (blockedByPreview()) return
+        val key = "${history.version}:$n:${engine.width}x${engine.height}:" +
+            engine.groups.filter { it.animated }.joinToString { "${it.id}${it.keys}${it.visible}${it.opacity}" } +
+            engine.layers.joinToString { "${it.id}:${it.revision}:${it.visible}" }
+        if (playFrames == null || playFramesKey != key || playFrames?.size != n) {
+            // Small enough that every frame fits in about 300 MB.
+            val aspect = engine.width.toFloat() / engine.height
+            val perFrame = PLAY_BUDGET_BYTES / n / 4f
+            val longFit = kotlin.math.sqrt(perFrame * maxOf(aspect, 1f / aspect)).toInt()
+            val maxPx = longFit.coerceIn(PLAY_MIN_PX, PLAY_MAX_PX)
+            val keep = engine.currentFrame
+            val frames = arrayOfNulls<Bitmap>(n)
+            val ok = cancellable({ frames.forEach { it?.recycle() } }) {
+                working {
+                    for (f in 0 until n) {
+                        OpCancel.check()
+                        OpCancel.progress = f / n.toFloat()
+                        frames[f] = engine.renderFrame(f, maxPx)
+                    }
+                }
+            }
+            engine.setFrame(keep)
+            if (!ok || frames.any { it == null }) {
+                frames.forEach { it?.recycle() }
+                return
+            }
+            playFrames?.forEach { it?.recycle() }
+            playFrames = frames
+            playFramesKey = key
+        }
+        playing = true
+        playStart = android.os.SystemClock.uptimeMillis()
+        requestState()
+    }
+
+    /** The frame being played (for the timeline), or -1. Any thread. */
+    fun playbackIndex(): Int {
+        if (!playing) return -1
+        val n = playFrames?.size ?: return -1
+        if (n == 0) return -1
+        val t = android.os.SystemClock.uptimeMillis() - playStart
+        return ((t * engine.fps / 1000L) % n).toInt()
+    }
+
+    /** Render thread: the frame to show while playing, or null. */
+    fun playbackFrame(): Bitmap? {
+        if (!playing) return null
+        val frames = playFrames ?: return null
+        if (frames.isEmpty()) return null
+        val t = android.os.SystemClock.uptimeMillis() - playStart
+        val i = ((t * engine.fps / 1000L) % frames.size).toInt()
+        return frames[i]
     }
 
     fun selectGroup(id: Long) = post {
@@ -5933,6 +6379,7 @@ class DrawingSession(
                 maskFile = it.maskTiles?.backingFile(),
                 maskEnabled = it.maskEnabled,
                 groupId = it.groupId,
+                offFrame = it.offFrame,
                 file = it.tiles.backingFile(),
                 sparse = if (it.tiles.isSparse) it.tiles else null,
                 maskSparse = it.maskTiles?.takeIf { m -> m.isSparse },
@@ -5948,7 +6395,9 @@ class DrawingSession(
                 blend = it.blend,
                 visible = it.visible,
                 locked = it.locked,
-                expanded = it.expanded
+                expanded = it.expanded,
+                animated = it.animated,
+                celKeys = it.keys.map { k -> k.frame to if (k.celId == 0L) -1 else engine.indexOf(k.celId) }
             )
         },
         onOwner = { block -> runOnOwner(block = block) },
@@ -6063,8 +6512,15 @@ class DrawingSession(
                 put("id", g.group.id); put("name", g.name); put("opacity", g.opacity.toDouble())
                 put("blend", g.blend.name); put("visible", g.visible); put("locked", g.locked)
                 put("expanded", g.expanded)
+                if (g.animated) {
+                    put("animated", true)
+                    put("keys", org.json.JSONArray().apply {
+                        for (k in g.keys) put(org.json.JSONArray().put(k.frame).put(k.celId))
+                    })
+                }
             })
         })
+        if (s.frameCount > 0) put("frames", s.frameCount)
         put("active", s.activeIndex)
         put("activeGroup", s.activeGroupId)
     }
@@ -6099,13 +6555,22 @@ class DrawingSession(
             val j = ga.getJSONObject(i)
             val gid = j.optLong("id")
             val g = engine.groupById(restoreGroupIds[gid] ?: gid) ?: return null
+            val keys = ArrayList<CelKey>()
+            j.optJSONArray("keys")?.let { ka ->
+                for (k in 0 until ka.length()) {
+                    val pair = ka.optJSONArray(k) ?: continue
+                    val cel = pair.optLong(1)
+                    keys.add(CelKey(pair.optInt(0), if (cel == 0L) 0L else restoreLayerIds[cel] ?: return null))
+                }
+            }
             groups.add(GroupState(
                 g, j.optString("name", g.name), j.optDouble("opacity", 1.0).toFloat(),
                 LayerBlend.fromName(j.optString("blend", "Normal")), j.optBoolean("visible", true),
-                j.optBoolean("locked", false), j.optBoolean("expanded", true)
+                j.optBoolean("locked", false), j.optBoolean("expanded", true),
+                j.optBoolean("animated", false), keys
             ))
         }
-        return DocumentState(layers, groups, o.optInt("active", 0), o.optLong("activeGroup", 0L))
+        return DocumentState(layers, groups, o.optInt("active", 0), o.optLong("activeGroup", 0L), o.optInt("frames", 0))
     }
 
     /**
@@ -6472,6 +6937,15 @@ class DrawingSession(
             guideAssist = engine.guides.assist,
             gridSize = engine.guides.gridSize,
             vanishingPoints = engine.guides.vpCount,
+            frameCount = engine.frameCount,
+            fps = engine.fps,
+            currentFrame = engine.currentFrame,
+            tracks = timelineTracks(),
+            onionSkin = engine.onionSkin,
+            onionBefore = engine.onionBefore,
+            onionAfter = engine.onionAfter,
+            onionOpacity = engine.onionOpacity,
+            playing = playing,
             fisheyePoints = engine.guides.fishCount,
             patternMode = engine.patternMode,
             soloLayerId = engine.soloLayerId ?: -1L,

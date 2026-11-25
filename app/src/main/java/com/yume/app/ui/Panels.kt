@@ -2467,6 +2467,7 @@ private fun historyGlyph(kind: EditKind): Glyph = when (kind) {
     EditKind.Transform -> Glyph.Transform
     EditKind.Adjust -> Glyph.Wand
     EditKind.Import -> Glyph.Picture
+    EditKind.Timeline -> Glyph.History
 }
 
 @Composable
@@ -3025,7 +3026,8 @@ fun ActionsPanel(
     onRemoveReference: (() -> Unit)? = null,
     onSave: () -> Unit,
     onCanvasCopy: (width: Int, height: Int, scale: Boolean, center: Boolean) -> Unit = { _, _, _, _ -> },
-    onSettings: () -> Unit = {}
+    onSettings: () -> Unit = {},
+    onTimeline: () -> Unit = {}
 ) {
     var sizeDialog by remember { mutableStateOf(false) }
     var sizeScale by remember { mutableStateOf(true) }
@@ -3098,6 +3100,11 @@ fun ActionsPanel(
             trailing = soloName
         ) { session.toggleSoloLayer() }
         DividerLine()
+        MenuRow(
+            Glyph.History,
+            if (state.tracks.isEmpty()) "Animate (timeline)" else "Animation timeline",
+            trailing = if (state.tracks.isEmpty()) null else "${state.frameCount} frames"
+        ) { onTimeline() }
         MenuRow(Glyph.Picture, "Import image as layer") { onImport() }
         MenuRow(Glyph.Picture, if (onRemoveReference != null) "Replace reference image…" else "Reference image…") { onReference() }
         if (onRemoveReference != null) MenuRow(Glyph.Close, "Remove reference image") { onRemoveReference() }
