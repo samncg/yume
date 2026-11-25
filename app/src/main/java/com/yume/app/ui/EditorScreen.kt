@@ -106,6 +106,7 @@ fun EditorScreen(
     // their own button and return to it.
     var panelAnchorX by remember { mutableStateOf<Float?>(null) }
     var rootWidth by remember { mutableStateOf(1f) }
+    var rootHeight by remember { mutableStateOf(1f) }
     // Vertical geometry for the collapse point: the toolbar's centre line,
     // relative to the panel area below it.
     var barCenterY by remember { mutableStateOf(0f) }
@@ -134,6 +135,8 @@ fun EditorScreen(
     var exportOpen by remember { mutableStateOf(false) }
     // The animation timeline along the bottom (opened from Actions).
     var timelineOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // Window px from the timeline's top edge to the bottom (the rail keeps clear of it).
+    var timelineTop by remember { mutableStateOf(0f) }
     // An animated document opens with its timeline showing.
     var timelineAuto by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.tracks.isNotEmpty()) {
@@ -195,7 +198,10 @@ fun EditorScreen(
         Modifier
             .fillMaxSize()
             .background(YumeColors.bg)
-            .onGloballyPositioned { rootWidth = it.size.width.toFloat() }
+            .onGloballyPositioned {
+                rootWidth = it.size.width.toFloat()
+                rootHeight = it.positionInWindow().y + it.size.height
+            }
     ) {
         AndroidView(
             factory = { context -> CanvasView(context, session) },
@@ -206,7 +212,7 @@ fun EditorScreen(
 
         // Under the toolbar and panels, so a panel (History) opens over it.
         if (state.chromeVisible) {
-            SideRail(state, session, topInset = barBottom)
+            SideRail(state, session, topInset = barBottom, bottomInset = if (timelineOpen && state.tracks.isNotEmpty()) timelineTop else 0f)
         }
         val ref = reference
         if (ref != null && state.chromeVisible) {
@@ -225,6 +231,9 @@ fun EditorScreen(
                 onClose = { timelineOpen = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .onGloballyPositioned { c ->
+                        timelineTop = (rootHeight - c.positionInWindow().y).coerceAtLeast(0f)
+                    }
                     .navigationBarsPadding()
                     .padding(start = 12.dp, end = 12.dp, bottom = if (isCompact()) 76.dp else 12.dp)
                     .fillMaxWidth()

@@ -113,19 +113,21 @@ class MainActivity : ComponentActivity() {
         // A .yume file handed over by OpenFileActivity (not again on rotation).
         if (savedInstanceState == null) takeOpenRequest(intent)
         enableEdgeToEdge()
+        // Debug only: open a project straight away by its id (layout checks).
+        val openAtStart = if (debuggable) intent?.getStringExtra("open_project") else null
         setContent {
             YumeTheme {
-                YumeRoot()
+                YumeRoot(openAtStart)
             }
         }
     }
 }
 
 @Composable
-private fun YumeRoot() {
+private fun YumeRoot(openAtStart: String? = null) {
     val context = LocalContext.current
     val app = remember { context.applicationContext as YumeApp }
-    var projectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var projectId by rememberSaveable { mutableStateOf(openAtStart?.takeIf { app.projectStore.projectDir(it).exists() }) }
 
     // Gallery and editor crossfade. The incoming screen always draws on top, so
     // the gallery fades in over the editor's (opaque) curtain on the way out.
