@@ -21,21 +21,21 @@ enum class Shape3D(val label: String) {
  */
 enum class Joint(val label: String, val parent: Int, val ox: Float, val oy: Float, val oz: Float, val down: Boolean) {
     Pelvis("Hips", -1, 0f, 0.95f, 0f, false),
-    Chest("Body", 0, 0f, 0.12f, 0f, false),
-    Neck("Neck", 1, 0f, 0.46f, 0f, false),
-    Head("Head", 2, 0f, 0.10f, 0f, false),
-    ShoulderL("Left upper arm", 1, 0.21f, 0.40f, 0f, true),
-    ElbowL("Left forearm", 4, 0f, -0.30f, 0f, true),
-    HandL("Left hand", 5, 0f, -0.26f, 0f, true),
-    ShoulderR("Right upper arm", 1, -0.21f, 0.40f, 0f, true),
-    ElbowR("Right forearm", 7, 0f, -0.30f, 0f, true),
-    HandR("Right hand", 8, 0f, -0.26f, 0f, true),
-    HipL("Left thigh", 0, 0.10f, -0.04f, 0f, true),
-    KneeL("Left shin", 10, 0f, -0.42f, 0f, true),
-    FootL("Left foot", 11, 0f, -0.42f, 0f, true),
-    HipR("Right thigh", 0, -0.10f, -0.04f, 0f, true),
-    KneeR("Right shin", 13, 0f, -0.42f, 0f, true),
-    FootR("Right foot", 14, 0f, -0.42f, 0f, true);
+    Chest("Body", 0, 0f, 0.10f, 0f, false),
+    Neck("Neck", 1, 0f, 0.40f, 0f, false),
+    Head("Head", 2, 0f, 0.08f, 0f, false),
+    ShoulderL("Left upper arm", 1, 0.185f, 0.36f, 0f, true),
+    ElbowL("Left forearm", 4, 0f, -0.29f, 0f, true),
+    HandL("Left hand", 5, 0f, -0.25f, 0f, true),
+    ShoulderR("Right upper arm", 1, -0.185f, 0.36f, 0f, true),
+    ElbowR("Right forearm", 7, 0f, -0.29f, 0f, true),
+    HandR("Right hand", 8, 0f, -0.25f, 0f, true),
+    HipL("Left thigh", 0, 0.09f, -0.05f, 0f, true),
+    KneeL("Left shin", 10, 0f, -0.43f, 0f, true),
+    FootL("Left foot", 11, 0f, -0.40f, 0f, true),
+    HipR("Right thigh", 0, -0.09f, -0.05f, 0f, true),
+    KneeR("Right shin", 13, 0f, -0.43f, 0f, true),
+    FootR("Right foot", 14, 0f, -0.40f, 0f, true);
 
     companion object {
         /** Pose values per joint: bend, turn, tilt (degrees). */
@@ -351,6 +351,48 @@ internal object Meshes {
         return Mesh(pos.toFloatArray(), nrm.toFloatArray(), idx.toIntArray())
     }
 
+    /** A small sphere for body parts (scaled into ellipsoids). */
+    val partSphere: Mesh by lazy { sphere(10, 16) }
+
+    private val capsules = HashMap<Triple<Float, Float, Float>, Mesh>()
+
+    /**
+     * A tapered capsule hanging down from y = 0: radius [r1] at the top,
+     * [r2] at y = -[len], rounded at both ends. For limbs.
+     */
+    fun capsule(r1: Float, r2: Float, len: Float): Mesh = synchronized(capsules) {
+        capsules.getOrPut(Triple(r1, r2, len)) {
+            val segs = 14
+            // The profile, top to bottom: (radius, y, normal x, normal y).
+            val prof = ArrayList<FloatArray>()
+            val slope = (r1 - r2) / len.coerceAtLeast(1e-4f)
+            val side = kotlin.math.atan(slope.toDouble())
+            for (i in 0..4) {
+                val a = Math.PI / 2 * i / 4 // 0 at the top pole, 90 degrees at the side
+                val aa = a.coerceAtMost(Math.PI / 2 - side)
+                prof.add(floatArrayOf((r1 * sin(aa)).toFloat(), (r1 * cos(aa)).toFloat(), sin(aa).toFloat(), cos(aa).toFloat()))
+            }
+            for (i in 0..4) {
+                val a = Math.PI / 2 - side + (Math.PI / 2 + side) * i / 4 // down to the bottom pole
+                prof.add(floatArrayOf((r2 * sin(a)).toFloat(), (-len + r2 * cos(a)).toFloat(), sin(a).toFloat(), cos(a).toFloat()))
+            }
+            val pos = ArrayList<Float>(); val nrm = ArrayList<Float>(); val idx = ArrayList<Int>()
+            for (pr in prof) for (sg in 0..segs) {
+                val th = 2 * Math.PI * sg / segs
+                val cx = sin(th).toFloat(); val cz = cos(th).toFloat()
+                pos.add(pr[0] * cx); pos.add(pr[1]); pos.add(pr[0] * cz)
+                nrm.add(pr[2] * cx); nrm.add(pr[3]); nrm.add(pr[2] * cz)
+            }
+            for (r in 0 until prof.size - 1) for (sg in 0 until segs) {
+                val a0 = r * (segs + 1) + sg
+                val b0 = a0 + segs + 1
+                idx.add(a0); idx.add(b0); idx.add(a0 + 1)
+                idx.add(a0 + 1); idx.add(b0); idx.add(b0 + 1)
+            }
+            Mesh(pos.toFloatArray(), nrm.toFloatArray(), idx.toIntArray())
+        }
+    }
+
     val cylinder: Mesh by lazy { lathe(0.5f) }
     val cone: Mesh by lazy { lathe(0f) }
     /** Spheres sit on the ground too: centre at y = 0.5. */
@@ -362,37 +404,65 @@ internal object Meshes {
     }
 }
 
-/** The figure's body parts: which joint each follows, and the ellipsoid (centre, radii) in that joint's space. */
+/**
+ * The figure's body parts: which joint each follows, its mesh, and where it
+ * sits in that joint's space. Proportions about 7.5 heads tall; the face
+ * (nose, jaw, ears) shows which way the head turns, the hands have a palm,
+ * fingers and a thumb, the feet a heel and toes.
+ */
 internal object Body {
-    class Part(val joint: Int, val cx: Float, val cy: Float, val cz: Float, val rx: Float, val ry: Float, val rz: Float)
+    class Part(val joint: Int, val mesh: Mesh, val local: M4, val sx: Float, val sy: Float, val sz: Float)
+
+    private fun ell(j: Joint, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, rz: Float, rotX: Float = 0f, rotZ: Float = 0f) =
+        Part(j.ordinal, Meshes.partSphere, M4.translate(cx, cy, cz).times(M4.rotX(rotX)).times(M4.rotZ(rotZ)).times(M4.scale(rx, ry, rz)), rx, ry, rz)
+
+    private fun cap(j: Joint, r1: Float, r2: Float, len: Float, ox: Float = 0f, oy: Float = 0f, oz: Float = 0f, rotX: Float = 0f, rotZ: Float = 0f) =
+        Part(j.ordinal, Meshes.capsule(r1, r2, len), M4.translate(ox, oy, oz).times(M4.rotX(rotX)).times(M4.rotZ(rotZ)), 1f, 1f, 1f)
+
+    /** One side's limb parts; [m] is 1 for the figure's left (+x), -1 for its right. */
+    private fun side(m: Float, shoulder: Joint, elbow: Joint, hand: Joint, hip: Joint, knee: Joint, foot: Joint): List<Part> = listOf(
+        // Arm.
+        ell(shoulder, 0f, -0.015f, 0f, 0.056f, 0.064f, 0.058f),
+        cap(shoulder, 0.048f, 0.040f, 0.26f, oy = -0.02f),
+        ell(shoulder, 0f, -0.13f, -0.005f, 0.052f, 0.10f, 0.048f),
+        ell(elbow, 0f, 0f, 0f, 0.040f, 0.040f, 0.040f),
+        cap(elbow, 0.042f, 0.029f, 0.22f, oy = -0.01f),
+        ell(elbow, 0f, -0.07f, 0.006f, 0.046f, 0.085f, 0.042f),
+        // Hand: palm towards the body, thumb forwards.
+        ell(hand, 0f, -0.05f, 0.002f, 0.020f, 0.055f, 0.043f),
+        ell(hand, 0f, -0.125f, 0.004f, 0.016f, 0.048f, 0.039f),
+        cap(hand, 0.012f, 0.010f, 0.052f, ox = -0.004f * m, oy = -0.022f, oz = 0.03f, rotX = -38f),
+        // Leg.
+        cap(hip, 0.086f, 0.056f, 0.40f, oy = 0.01f),
+        ell(hip, 0f, -0.15f, 0.022f, 0.074f, 0.15f, 0.068f),
+        ell(knee, 0f, 0f, 0.036f, 0.036f, 0.042f, 0.026f),
+        cap(knee, 0.052f, 0.034f, 0.36f, oy = -0.01f),
+        ell(knee, 0f, -0.13f, -0.026f, 0.050f, 0.105f, 0.050f),
+        // Foot: ankle, heel, foot and toes.
+        ell(foot, 0f, 0f, 0f, 0.034f, 0.034f, 0.034f),
+        ell(foot, 0f, -0.04f, -0.018f, 0.036f, 0.034f, 0.045f),
+        ell(foot, 0f, -0.048f, 0.06f, 0.043f, 0.028f, 0.10f),
+        ell(foot, 0f, -0.057f, 0.145f, 0.040f, 0.019f, 0.042f)
+    )
 
     val parts: List<Part> = listOf(
-        Part(Joint.Pelvis.ordinal, 0f, 0.02f, 0f, 0.165f, 0.11f, 0.11f),
-        Part(Joint.Chest.ordinal, 0f, 0.11f, 0f, 0.135f, 0.13f, 0.10f),
-        Part(Joint.Chest.ordinal, 0f, 0.31f, 0f, 0.19f, 0.17f, 0.115f),
-        Part(Joint.Neck.ordinal, 0f, 0.05f, 0f, 0.048f, 0.07f, 0.048f),
-        Part(Joint.Head.ordinal, 0f, 0.11f, 0.012f, 0.098f, 0.125f, 0.11f),
-        Part(Joint.ShoulderL.ordinal, 0f, 0f, 0f, 0.06f, 0.06f, 0.06f),
-        Part(Joint.ShoulderL.ordinal, 0f, -0.15f, 0f, 0.05f, 0.15f, 0.05f),
-        Part(Joint.ElbowL.ordinal, 0f, 0f, 0f, 0.045f, 0.045f, 0.045f),
-        Part(Joint.ElbowL.ordinal, 0f, -0.13f, 0f, 0.042f, 0.13f, 0.042f),
-        Part(Joint.HandL.ordinal, 0f, -0.075f, 0.005f, 0.028f, 0.08f, 0.048f),
-        Part(Joint.ShoulderR.ordinal, 0f, 0f, 0f, 0.06f, 0.06f, 0.06f),
-        Part(Joint.ShoulderR.ordinal, 0f, -0.15f, 0f, 0.05f, 0.15f, 0.05f),
-        Part(Joint.ElbowR.ordinal, 0f, 0f, 0f, 0.045f, 0.045f, 0.045f),
-        Part(Joint.ElbowR.ordinal, 0f, -0.13f, 0f, 0.042f, 0.13f, 0.042f),
-        Part(Joint.HandR.ordinal, 0f, -0.075f, 0.005f, 0.028f, 0.08f, 0.048f),
-        Part(Joint.HipL.ordinal, 0f, 0f, 0f, 0.075f, 0.075f, 0.075f),
-        Part(Joint.HipL.ordinal, 0f, -0.21f, 0f, 0.075f, 0.21f, 0.075f),
-        Part(Joint.KneeL.ordinal, 0f, 0f, 0f, 0.058f, 0.058f, 0.058f),
-        Part(Joint.KneeL.ordinal, 0f, -0.20f, 0f, 0.055f, 0.20f, 0.055f),
-        Part(Joint.FootL.ordinal, 0f, -0.045f, 0.055f, 0.045f, 0.04f, 0.11f),
-        Part(Joint.HipR.ordinal, 0f, 0f, 0f, 0.075f, 0.075f, 0.075f),
-        Part(Joint.HipR.ordinal, 0f, -0.21f, 0f, 0.075f, 0.21f, 0.075f),
-        Part(Joint.KneeR.ordinal, 0f, 0f, 0f, 0.058f, 0.058f, 0.058f),
-        Part(Joint.KneeR.ordinal, 0f, -0.20f, 0f, 0.055f, 0.20f, 0.055f),
-        Part(Joint.FootR.ordinal, 0f, -0.045f, 0.055f, 0.045f, 0.04f, 0.11f)
-    )
+        // Hips and seat.
+        ell(Joint.Pelvis, 0f, -0.005f, 0f, 0.15f, 0.105f, 0.105f),
+        ell(Joint.Pelvis, 0f, -0.05f, -0.04f, 0.14f, 0.085f, 0.075f),
+        // Waist, ribcage, chest and the top of the back.
+        ell(Joint.Chest, 0f, 0.09f, 0f, 0.137f, 0.128f, 0.098f),
+        ell(Joint.Chest, 0f, 0.26f, 0.004f, 0.158f, 0.155f, 0.106f),
+        ell(Joint.Chest, 0f, 0.295f, 0.034f, 0.145f, 0.08f, 0.083f),
+        ell(Joint.Chest, 0f, 0.35f, -0.02f, 0.16f, 0.055f, 0.078f),
+        // Neck and head: skull, jaw, nose, ears.
+        cap(Joint.Neck, 0.048f, 0.055f, 0.10f, oy = 0.10f),
+        ell(Joint.Head, 0f, 0.125f, -0.006f, 0.084f, 0.104f, 0.10f),
+        ell(Joint.Head, 0f, 0.058f, 0.03f, 0.066f, 0.068f, 0.072f),
+        ell(Joint.Head, 0f, 0.088f, 0.094f, 0.011f, 0.019f, 0.016f, rotX = -12f),
+        ell(Joint.Head, 0.085f, 0.10f, -0.004f, 0.012f, 0.03f, 0.02f),
+        ell(Joint.Head, -0.085f, 0.10f, -0.004f, 0.012f, 0.03f, 0.02f)
+    ) + side(1f, Joint.ShoulderL, Joint.ElbowL, Joint.HandL, Joint.HipL, Joint.KneeL, Joint.FootL) +
+        side(-1f, Joint.ShoulderR, Joint.ElbowR, Joint.HandR, Joint.HipR, Joint.KneeR, Joint.FootR)
 
     /** Each joint's place in the figure's own space (standing 1.75 m tall), posed. */
     fun jointMatrices(pose: FloatArray?): Array<M4> {

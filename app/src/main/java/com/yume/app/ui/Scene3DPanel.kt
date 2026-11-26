@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,7 +73,15 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
     val accent = YumeColors.accent.toArgb()
     LaunchedEffect(accent) { session.sceneAccent = accent }
     PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
-        PanelHeader("3D", onClose)
+        // The scene's own undo and redo, beside the title.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("3D", style = MaterialTheme.typography.titleMedium, color = YumeColors.text, modifier = Modifier.weight(1f))
+            YumeIconButton(Glyph.Undo, { session.sceneUndo() }, size = 34.dp, iconSize = 17.dp, enabled = state.sceneCanUndo, label = "Undo (3D)")
+            YumeIconButton(Glyph.Redo, { session.sceneRedo() }, size = 34.dp, iconSize = 17.dp, enabled = state.sceneCanRedo, label = "Redo (3D)")
+            Spacer(Modifier.width(4.dp))
+            YumeIconButton(Glyph.Close, onClick = onClose, size = 30.dp, iconSize = 15.dp)
+        }
+        Spacer(Modifier.height(10.dp))
         if (scene.objects.isEmpty()) {
             PanelTip("Add a figure or a shape to draw from. It sits over the canvas, lit and with a perspective grid, and is never part of the picture unless you place it on a layer.")
         }
@@ -92,14 +101,17 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
                     onSelect = { session.setScenePoseMode(it == 1) }
                 )
                 Text(
-                    if (state.scenePoseMode) "Drag a body part: up and down bends it, sideways swings it. Drag empty space to look around."
-                    else "Drag an object to move it on the ground; drag empty space to look around. Tap an object to choose it.",
+                    if (state.scenePoseMode) "Tap a body part, then drag its coloured rings to bend, twist or swing it. The hips have an arrow to raise or lower the figure."
+                    else "Drag an object to move it. Its coloured rings turn it, the yellow arrow lifts it, the red ✕ deletes it. Drag empty space to look around.",
                     style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
                 )
-                // Every object, to choose from here too.
+                // Every object, to choose (or delete) from here too.
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     scene.objects.forEachIndexed { i, o ->
-                        Chip("${o.shape.label} ${scene.objects.take(i + 1).count { it.shape == o.shape }}", i == state.sceneSelected) {
+                        Chip(
+                            "${o.shape.label} ${scene.objects.take(i + 1).count { it.shape == o.shape }}", i == state.sceneSelected,
+                            onDelete = { session.removeSceneObject(i) }
+                        ) {
                             session.selectSceneObject(if (i == state.sceneSelected) -1 else i)
                         }
                     }
@@ -118,35 +130,24 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
                         }
                     }
                     val joint = Joint.entries.getOrNull(state.sceneJoint)
-                    val pose = sel.pose
-                    if (joint != null && pose != null && state.scenePoseMode) {
-                        SectionLabel(joint.label)
-                        fun setJoint(k: Int, v: Float) = session.updateSceneObject(i) { o ->
-                            o.copy(pose = (o.pose ?: pose).copyOf().also { it[joint.ordinal * Joint.PER + k] = v })
+                    if (joint != null && state.scenePoseMode) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(joint.label, style = MaterialTheme.typography.bodyMedium, color = YumeColors.accent, modifier = Modifier.weight(1f))
+                            SmallButton("Reset this part") { session.resetSceneJoint(i, joint.ordinal) }
                         }
-                        val base = joint.ordinal * Joint.PER
-                        YumeSlider(pose[base], { setJoint(0, it) }, label = "Bend", valueLabel = "${pose[base].roundToInt()}°", min = -180f, max = 180f, resetTo = 0f)
-                        YumeSlider(pose[base + 1], { setJoint(1, it) }, label = "Twist", valueLabel = "${pose[base + 1].roundToInt()}°", min = -180f, max = 180f, resetTo = 0f)
-                        YumeSlider(pose[base + 2], { setJoint(2, it) }, label = "Swing sideways", valueLabel = "${pose[base + 2].roundToInt()}°", min = -180f, max = 180f, resetTo = 0f)
                     } else if (state.scenePoseMode) {
-                        PanelTip("Tap a body part on the canvas to fine-tune it here.")
+                        PanelTip("Tap a body part on the canvas to pose it with its rings.")
                     }
-                    YumeSlider(
-                        sel.pose?.getOrNull(Joint.ROOT_Y) ?: 0f,
-                        { v -> session.updateSceneObject(i) { o -> o.copy(pose = (o.pose ?: Poses.named("Stand")).copyOf().also { it[Joint.ROOT_Y] = v }) } },
-                        label = "Hips up / down", valueLabel = "${((sel.pose?.getOrNull(Joint.ROOT_Y) ?: 0f) * 100).roundToInt()} cm",
-                        min = -0.9f, max = 0.9f, resetTo = 0f
-                    )
                     YumeSlider(sel.sy, { v -> session.updateSceneObject(i) { it.copy(sx = v, sy = v, sz = v) } },
                         label = "Height", valueLabel = "%.2f m".format(sel.sy), min = 0.3f, max = 3f, resetTo = 1.75f)
                 } else {
                     YumeSlider(sel.sx, { v -> session.updateSceneObject(i) { it.copy(sx = v) } }, label = "Width", valueLabel = "%.2f m".format(sel.sx), min = 0.1f, max = 4f)
                     YumeSlider(sel.sy, { v -> session.updateSceneObject(i) { it.copy(sy = v) } }, label = "Height", valueLabel = "%.2f m".format(sel.sy), min = 0.1f, max = 4f)
                     YumeSlider(sel.sz, { v -> session.updateSceneObject(i) { it.copy(sz = v) } }, label = "Depth", valueLabel = "%.2f m".format(sel.sz), min = 0.1f, max = 4f)
-                    YumeSlider(sel.tip, { v -> session.updateSceneObject(i) { it.copy(tip = v) } }, label = "Tip forwards", valueLabel = "${sel.tip.roundToInt()}°", min = -180f, max = 180f, resetTo = 0f)
                 }
-                YumeSlider(normDeg(sel.turn), { v -> session.updateSceneObject(i) { it.copy(turn = v) } }, label = "Turn", valueLabel = "${normDeg(sel.turn).roundToInt()}°", min = -180f, max = 180f, resetTo = 0f)
-                YumeSlider(sel.y, { v -> session.updateSceneObject(i) { it.copy(y = v) } }, label = "Lift off the ground", valueLabel = "%.2f m".format(sel.y), min = 0f, max = 3f, resetTo = 0f)
+                if (sel.turn != 0f || sel.tip != 0f || sel.roll != 0f || sel.y != 0f) {
+                    SmallButton("Stand it upright on the ground") { session.updateSceneObject(i) { it.copy(turn = 0f, tip = 0f, roll = 0f, y = 0f) } }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     for (c in SCENE_COLOURS) {
                         Box(
@@ -161,7 +162,7 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallButton("Duplicate") { session.duplicateSceneObject(i) }
-                    SmallButton("Delete") { session.removeSceneObject(i) }
+                    DangerButton("Delete ${sel.shape.label.lowercase()}") { session.removeSceneObject(i) }
                 }
             }
         }
@@ -227,17 +228,47 @@ private fun AddTile(label: String, icon: ImageVector, modifier: Modifier, onClic
 }
 
 @Composable
-private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
+private fun Chip(label: String, on: Boolean, onDelete: (() -> Unit)? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
-    Text(
-        label,
-        style = MaterialTheme.typography.labelMedium,
-        color = if (on) YumeColors.accent else YumeColors.text,
-        modifier = Modifier
+    Row(
+        Modifier
             .pressBounce(source)
             .clip(RoundedCornerShape(50))
             .background(if (on) YumeColors.accentSoft else YumeColors.ink.copy(alpha = 0.08f))
             .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(start = 12.dp, end = if (onDelete != null) 4.dp else 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (on) YumeColors.accent else YumeColors.text)
+        if (onDelete != null) {
+            Spacer(Modifier.width(4.dp))
+            // Delete without choosing it first.
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("✕", style = MaterialTheme.typography.labelSmall, color = YumeColors.textDim)
+            }
+        }
+    }
+}
+
+/** A button for removing something: red text, so it is not pressed by mistake for another. */
+@Composable
+private fun DangerButton(label: String, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = Color(0xFFE5484D),
+        modifier = Modifier
+            .pressBounce(source)
+            .clip(RoundedCornerShape(11.dp))
+            .background(Color(0x22E5484D))
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     )
 }

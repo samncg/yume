@@ -42,6 +42,208 @@ object Scene3DRenderer {
         }
     }
 
+    /**
+     * The handles drawn over the selected object or body part (like
+     * Blender's): three rings to turn it about its axes, an arrow to lift it,
+     * and a button to delete it. Points are in picture pixels.
+     */
+    class Gizmo(
+        /** Ring [k] (0 turn / twist, 1 tip / bend, 2 roll / swing) as a closed polyline, x y pairs. */
+        val rings: List<FloatArray>,
+        /** Which way each ring turns its value as the finger goes round it on screen (1 or -1). */
+        val ringSign: IntArray,
+        /** The rings' centre on the picture. */
+        val cx: Float,
+        val cy: Float,
+        /** The lift arrow, from (x0, y0) to its handle at (x1, y1), or null. */
+        val lift: FloatArray?,
+        /** Picture pixels per metre straight up at the object (for lifting). */
+        val liftPxPerM: Float,
+        /** The delete button: x, y, radius; or null. */
+        val trash: FloatArray?,
+        val forJoint: Boolean
+    )
+
+    /** Ring colours by axis, as Blender draws them: turn / twist about the vertical green, tip / bend red, roll / swing blue. */
+    val RING_COLOURS = intArrayOf(0xFF46B35A.toInt(), 0xFFE5484D.toInt(), 0xFF4A86E8.toInt())
+
+    /** One rotation value of [o] changed by [delta] degrees: ring [k] of the object, or of [joint]. */
+    fun rotated(o: Object3D, joint: Int, k: Int, delta: Float): Object3D {
+        if (joint < 0) return when (k) {
+            0 -> o.copy(turn = o.turn + delta)
+            1 -> o.copy(tip = o.tip + delta)
+            else -> o.copy(roll = o.roll + delta)
+        }
+        val pose = (o.pose ?: return o).copyOf()
+        val at = joint * Joint.PER + when (k) { 0 -> 1; 1 -> 0; else -> 2 }
+        var v = (pose[at] + delta) % 360f
+        if (v > 180f) v -= 360f
+        if (v < -180f) v += 360f
+        pose[at] = v
+        return o.copy(pose = pose)
+    }
+
+    /**
+     * Where ring [k] is in the world: its centre, its axis, and a point on
+     * it that turns with the value (to learn which way the ring turns on
+     * screen).
+     */
+    private fun ringFrame(o: Object3D, joint: Int, k: Int): Triple<FloatArray, FloatArray, FloatArray> {
+        val om = objectMatrix(o)
+        val c = FloatArray(3)
+        val axis = FloatArray(3)
+        val pt = FloatArray(3)
+        if (joint < 0) {
+            // About the vertical (turn), then the object's own left-right (tip), then front-back (roll).
+            val base = M4.translate(o.x, o.y, o.z)
+            val turned = base.times(M4.rotY(o.turn))
+            val tipped = turned.times(M4.rotX(o.tip))
+            val frame = when (k) { 0 -> base; 1 -> turned; else -> tipped }
+            val ax = when (k) { 0 -> floatArrayOf(0f, 1f, 0f); 1 -> floatArrayOf(1f, 0f, 0f); else -> floatArrayOf(0f, 0f, 1f) }
+            frame.dir(ax[0], ax[1], ax[2], axis)
+            val mid = if (o.shape == Shape3D.Figure) 0.55f * o.sy else 0.5f * o.sy
+            c[0] = o.x; c[1] = o.y + mid; c[2] = o.z
+            om.dir(if (k == 0) 1f else 0f, if (k == 0) 0f else 1f, 0f, pt)
+        } else {
+            val joints = Body.jointMatrices(o.pose)
+            val j = Joint.entries[joint]
+            val parent = if (j.parent < 0) om else om.times(joints[j.parent])
+            val turn = o.pose?.getOrNull(joint * Joint.PER + 1) ?: 0f
+            val bend = o.pose?.getOrNull(joint * Joint.PER) ?: 0f
+            val frame = when (k) {
+                0 -> parent
+                1 -> parent.times(M4.rotY(turn))
+                else -> parent.times(M4.rotY(turn)).times(M4.rotX(if (j.down) -bend else bend))
+            }
+            val ax = when (k) { 0 -> floatArrayOf(0f, 1f, 0f); 1 -> floatArrayOf(1f, 0f, 0f); else -> floatArrayOf(0f, 0f, 1f) }
+            frame.dir(ax[0], ax[1], ax[2], axis)
+            om.times(joints[joint]).point(0f, 0f, 0f, c)
+            // A point along the limb (or across it, for a twist).
+            om.times(joints[joint]).dir(if (k == 0) 1f else 0f, if (k == 0) 0f else (if (j.down) -1f else 1f), 0f, pt)
+        }
+        val l = sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).coerceAtLeast(1e-6f)
+        axis[0] /= l; axis[1] /= l; axis[2] /= l
+        return Triple(c, axis, pt)
+    }
+
+    /** The handles for object [index] (or its body part [joint]) on a [w] x [h] picture, or null. */
+    fun gizmo(scene: Scene3D, index: Int, joint: Int, w: Int, h: Int): Gizmo? {
+        val o = scene.objects.getOrNull(index) ?: return null
+        if (joint >= 0 && o.shape != Shape3D.Figure) return null
+        val cam = Cam(scene, w, h)
+        val v = FloatArray(3)
+        val (c0, _, _) = ringFrame(o, joint, 0)
+        cam.view(c0[0], c0[1], c0[2], v, 0)
+        if (v[2] < NEAR * 4f) return null
+        val dist = v[2]
+        val radius = dist * (if (joint >= 0) 0.075f else 0.12f)
+        val ccx = cam.cx + v[0] / v[2] * cam.focal
+        val ccy = cam.cy - v[1] / v[2] * cam.focal
+        val rings = ArrayList<FloatArray>()
+        val signs = IntArray(3)
+        for (k in 0 until 3) {
+            val (c, a, _) = ringFrame(o, joint, k)
+            // Two directions across the axis.
+            val ux: Float; val uy: Float; val uz: Float
+            if (abs(a[1]) < 0.9f) { ux = -a[2]; uy = 0f; uz = a[0] } else { ux = 0f; uy = a[2]; uz = -a[1] }
+            val ul = sqrt(ux * ux + uy * uy + uz * uz)
+            val u0 = ux / ul; val u1 = uy / ul; val u2 = uz / ul
+            val v0 = a[1] * u2 - a[2] * u1; val v1 = a[2] * u0 - a[0] * u2; val v2 = a[0] * u1 - a[1] * u0
+            val n = 64
+            val pts = FloatArray((n + 1) * 2)
+            var ok = true
+            for (i in 0..n) {
+                val t = 2 * Math.PI * i / n
+                val ct = cos(t).toFloat(); val st = sin(t).toFloat()
+                cam.view(c[0] + radius * (ct * u0 + st * v0), c[1] + radius * (ct * u1 + st * v1), c[2] + radius * (ct * u2 + st * v2), v, 0)
+                if (v[2] < NEAR) { ok = false; break }
+                pts[i * 2] = cam.cx + v[0] / v[2] * cam.focal
+                pts[i * 2 + 1] = cam.cy - v[1] / v[2] * cam.focal
+            }
+            if (!ok) return null
+            rings.add(pts)
+            // Which way the value turns the ring on screen: nudge it and watch a point on it.
+            fun screenAngle(oo: Object3D): Float {
+                val (_, _, p) = ringFrame(oo, joint, k)
+                val (cc, _, _) = ringFrame(oo, joint, k)
+                cam.view(cc[0] + p[0] * radius, cc[1] + p[1] * radius, cc[2] + p[2] * radius, v, 0)
+                val sx = cam.cx + v[0] / v[2].coerceAtLeast(NEAR) * cam.focal
+                val sy = cam.cy - v[1] / v[2].coerceAtLeast(NEAR) * cam.focal
+                return kotlin.math.atan2(sy - ccy, sx - ccx)
+            }
+            // The point on the ring that this ring's own value moves.
+            val before = screenAngle(o)
+            val after = screenAngle(rotated(o, joint, k, 2f))
+            var d = after - before
+            if (d > Math.PI) d -= (2 * Math.PI).toFloat()
+            if (d < -Math.PI) d += (2 * Math.PI).toFloat()
+            signs[k] = if (d >= 0f) 1 else -1
+        }
+        // Lifting: the whole object, or (posing) the hips up and down.
+        val lifts = joint < 0 || joint == Joint.Pelvis.ordinal
+        var lift: FloatArray? = null
+        var pxPerM = 0f
+        if (lifts) {
+            val top = FloatArray(3)
+            cam.view(c0[0], c0[1] + radius * 1.6f, c0[2], top, 0)
+            if (top[2] > NEAR) {
+                val tx = cam.cx + top[0] / top[2] * cam.focal
+                val ty = cam.cy - top[1] / top[2] * cam.focal
+                lift = floatArrayOf(ccx, ccy, tx, ty)
+                pxPerM = kotlin.math.hypot(tx - ccx, ty - ccy) / (radius * 1.6f)
+            }
+        }
+        // Delete, beside the rings (objects only).
+        val pr = radius / dist * cam.focal
+        val trash = if (joint < 0) floatArrayOf(ccx + pr * 1.05f, ccy - pr * 1.05f, max(14f, min(w, h) / 60f)) else null
+        return Gizmo(rings, signs, ccx, ccy, lift, pxPerM, trash, joint >= 0)
+    }
+
+    /** Draws [g] onto the picture; ring [active] (or -1) thicker, [liftActive] the arrow. */
+    private fun drawGizmo(c: Canvas, g: Gizmo, scale: Float, active: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        for ((k, pts) in g.rings.withIndex()) {
+            val path = android.graphics.Path()
+            path.moveTo(pts[0], pts[1])
+            var i = 2
+            while (i < pts.size) { path.lineTo(pts[i], pts[i + 1]); i += 2 }
+            // A dark edge first, so the ring reads on any colour.
+            p.color = 0x80000000.toInt()
+            p.strokeWidth = (if (k == active) 7f else 5f) * scale
+            c.drawPath(path, p)
+            p.color = RING_COLOURS[k]
+            p.strokeWidth = (if (k == active) 4.5f else 2.8f) * scale
+            c.drawPath(path, p)
+        }
+        g.lift?.let { l ->
+            p.color = 0x80000000.toInt(); p.strokeWidth = 5f * scale
+            c.drawLine(l[0], l[1], l[2], l[3], p)
+            p.color = if (active == 3) 0xFFFFFFFF.toInt() else 0xFFF2C94C.toInt(); p.strokeWidth = 3f * scale
+            c.drawLine(l[0], l[1], l[2], l[3], p)
+            // The handle: an arrowhead pointing up.
+            val f = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = p.color }
+            val hs = 9f * scale
+            val ang = kotlin.math.atan2(l[3] - l[1], l[2] - l[0])
+            val head = android.graphics.Path().apply {
+                moveTo(l[2] + cos(ang) * hs * 1.4f, l[3] + sin(ang) * hs * 1.4f)
+                lineTo(l[2] + cos(ang + 2.4f) * hs, l[3] + sin(ang + 2.4f) * hs)
+                lineTo(l[2] + cos(ang - 2.4f) * hs, l[3] + sin(ang - 2.4f) * hs)
+                close()
+            }
+            c.drawPath(head, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f * scale; color = 0x80000000.toInt() })
+            c.drawPath(head, f)
+        }
+        g.trash?.let { t ->
+            val f = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = 0xFFE5484D.toInt() }
+            c.drawCircle(t[0], t[1], t[2] + 2f * scale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66000000 })
+            c.drawCircle(t[0], t[1], t[2], f)
+            val x = t[2] * 0.42f
+            val s = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); strokeWidth = 2.6f * scale; strokeCap = Paint.Cap.ROUND }
+            c.drawLine(t[0] - x, t[1] - x, t[0] + x, t[1] + x, s)
+            c.drawLine(t[0] - x, t[1] + x, t[0] + x, t[1] - x, s)
+        }
+    }
+
     /** A rendered scene: the picture, and which object / part each pixel shows (0 = none). */
     class Result(val bitmap: Bitmap, val ids: IntArray, val width: Int, val height: Int)
 
@@ -100,8 +302,6 @@ object Scene3DRenderer {
         } else base.times(M4.scale(o.sx, o.sy, o.sz))
     }
 
-    private val partSphere by lazy { Meshes.sphere(10, 16) }
-
     /**
      * Calls [emit] for each piece of [o]: its world matrix, the mesh, the
      * scale inside the matrix (to light it right), and the body part (joint)
@@ -113,8 +313,7 @@ object Scene3DRenderer {
             Shape3D.Figure -> {
                 val joints = Body.jointMatrices(o.pose)
                 for (p in Body.parts) {
-                    val m = om.times(joints[p.joint]).times(M4.translate(p.cx, p.cy, p.cz)).times(M4.scale(p.rx, p.ry, p.rz))
-                    emit(m, partSphere, p.rx, p.ry, p.rz, p.joint)
+                    emit(om.times(joints[p.joint]).times(p.local), p.mesh, p.sx, p.sy, p.sz, p.joint)
                 }
             }
             Shape3D.Cube -> emit(om, Meshes.cube, o.sx, o.sy, o.sz, -1)
@@ -130,7 +329,9 @@ object Scene3DRenderer {
      */
     fun render(
         scene: Scene3D, w: Int, h: Int, selected: Int = -1, selectedJoint: Int = -1, accent: Int = 0xFF6FA8E8.toInt(),
-        reuse: Bitmap? = null, buffers: Buffers? = null
+        reuse: Bitmap? = null, buffers: Buffers? = null,
+        /** Handles to draw over the selection, and which of them is being dragged (-1 none, 3 the lift arrow). */
+        gizmo: Gizmo? = null, gizmoActive: Int = -1
     ): Result {
         val bmp = reuse?.takeIf { it.width == w && it.height == h && it.isMutable }?.also { it.eraseColor(0) }
             ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -238,6 +439,7 @@ object Scene3DRenderer {
             }
         }
         bmp.setPixels(px, 0, w, 0, 0, w, h)
+        if (gizmo != null) drawGizmo(Canvas(bmp), gizmo, scale.coerceAtLeast(0.5f) * 1.4f, gizmoActive)
         return Result(bmp, ids, w, h)
     }
 

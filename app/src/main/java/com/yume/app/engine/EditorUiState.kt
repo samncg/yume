@@ -87,6 +87,9 @@ data class EditorUiState(
     val sceneSelected: Int = -1,
     val sceneJoint: Int = -1,
     val scenePoseMode: Boolean = false,
+    /** The 3D scene's own undo and redo (used while the 3D panel is open). */
+    val sceneCanUndo: Boolean = false,
+    val sceneCanRedo: Boolean = false,
     /** The animation's sound file (in the document's folder), its name, and whether it is muted. */
     val audioFile: String? = null,
     val audioName: String? = null,
