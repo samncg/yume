@@ -4324,6 +4324,35 @@ class DrawingSession(
         }
     }
 
+    /**
+     * Moves the cel keyed on [from], with its hold, so it starts on [to]: the
+     * frames it leaves go blank, it covers what was under it, and what showed
+     * after its new place carries on after it.
+     */
+    fun moveCel(groupId: Long, from: Int, to: Int) = post {
+        timelineEdit("Move cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val k = g.keys.firstOrNull { it.frame == from && it.celId != 0L } ?: return@timelineEdit false
+            val count = engine.frameCount
+            if (to == from || to < 0 || to >= count) return@timelineEdit false
+            val len = (g.keys.firstOrNull { it.frame > from }?.frame ?: count) - from
+            // Lifted out: its frames show nothing.
+            val lifted = tidyKeys(g.keys.filter { it.frame != from } + CelKey(from, 0L))
+            val end = to + len
+            val after = if (end < count) {
+                var id = 0L
+                for (key in lifted) { if (key.frame > end) break; id = key.celId }
+                id
+            } else null
+            val placed = lifted.filter { it.frame < to || it.frame >= end } + CelKey(to, k.celId) +
+                (if (after != null && lifted.none { it.frame == end }) listOf(CelKey(end, after)) else emptyList())
+            g.keys = tidyKeys(placed)
+            engine.setFrame(to)
+            engine.selectLayer(k.celId)
+            true
+        }
+    }
+
     /** A frame inserted before [at] in every folder (later keys move right). */
     fun insertFrame(at: Int) = post {
         timelineEdit("Insert frame") {
@@ -4370,6 +4399,136 @@ class DrawingSession(
         }
     }
 
+    // ---- frame ranges: copy, paste, duplicate, delete
+
+    /** Copied frames: each folder's cels, frame by frame (0 = blank), by folder id. */
+    private class FrameClip(val length: Int, val cels: Map<Long, LongArray>)
+    private var frameClip: FrameClip? = null
+
+    private fun clampRange(a: Int, b: Int): IntRange? {
+        val lo = minOf(a, b).coerceAtLeast(0)
+        val hi = maxOf(a, b).coerceAtMost(engine.frameCount - 1)
+        return if (lo > hi) null else lo..hi
+    }
+
+    /** Remembers frames [a]..[b] of every animation folder, for [pasteFrames]. */
+    fun copyFrames(a: Int, b: Int) = post {
+        val r = clampRange(a, b) ?: return@post
+        frameClip = FrameClip(
+            r.last - r.first + 1,
+            engine.groups.filter { it.animated }.associate { g -> g.id to LongArray(r.last - r.first + 1) { engine.exposedCel(g, r.first + it) } }
+        )
+        requestState()
+    }
+
+    /**
+     * The copied frames inserted before frame [at], as new drawings (copies of
+     * the cels, so changing them leaves the originals alone). Folders that
+     * were not copied hold on through the new frames.
+     */
+    fun pasteFrames(at: Int) = post {
+        val clip = frameClip ?: return@post
+        timelineEdit("Paste frames") { insertClip(clip, at.coerceIn(0, engine.frameCount)) }
+    }
+
+    /** Frames [a]..[b] copied in right after themselves. */
+    fun duplicateFrames(a: Int, b: Int) = post {
+        val r = clampRange(a, b) ?: return@post
+        val clip = FrameClip(
+            r.last - r.first + 1,
+            engine.groups.filter { it.animated }.associate { g -> g.id to LongArray(r.last - r.first + 1) { engine.exposedCel(g, r.first + it) } }
+        )
+        timelineEdit("Duplicate frames") { insertClip(clip, r.last + 1) }
+    }
+
+    private fun insertClip(clip: FrameClip, at: Int): Boolean {
+        val len = clip.length
+        if (len <= 0 || engine.frameCount + len > MAX_FRAMES) return false
+        val oldCount = engine.frameCount
+        // One copy per drawing, however often it is shown.
+        val copies = HashMap<Long, Long>()
+        for (g in engine.groups) if (g.animated) {
+            val shownAt = if (at < oldCount) engine.exposedCel(g, at) else 0L
+            val shifted = g.keys.map { if (it.frame >= at) CelKey(it.frame + len, it.celId) else it }
+            val pattern = clip.cels[g.id]
+            if (pattern == null) {
+                g.keys = tidyKeys(shifted)
+                continue
+            }
+            val added = ArrayList<CelKey>()
+            for (i in 0 until len) {
+                val src = pattern[i]
+                val cel = when {
+                    src == 0L -> 0L
+                    copies.containsKey(src) -> copies.getValue(src)
+                    engine.layerById(src)?.groupId == g.id -> {
+                        val copy = engine.duplicateLayer(src)
+                        if (copy == null) 0L else {
+                            copy.name = "Cel ${engine.layers.count { it.groupId == g.id }}"
+                            copies[src] = copy.id
+                            copy.id
+                        }
+                    }
+                    else -> 0L
+                }
+                added.add(CelKey(at + i, cel))
+            }
+            // What followed the paste point carries on after the new frames.
+            if (at < oldCount && shifted.none { it.frame == at + len }) added.add(CelKey(at + len, shownAt))
+            g.keys = tidyKeys(shifted.filter { it.frame < at || it.frame >= at + len } + added)
+        }
+        engine.frameCount = oldCount + len
+        engine.rangeStart = -1
+        engine.rangeEnd = -1
+        engine.setFrame(at)
+        return true
+    }
+
+    /** Frames [a]..[b] removed from every folder (later frames move left). */
+    fun deleteFrames(a: Int, b: Int) = post {
+        timelineEdit("Delete frames") {
+            val r = clampRange(a, b) ?: return@timelineEdit false
+            val len = r.last - r.first + 1
+            if (len >= engine.frameCount) return@timelineEdit false
+            for (g in engine.groups) if (g.animated) {
+                val after = if (r.last + 1 < engine.frameCount) engine.exposedCel(g, r.last + 1) else null
+                val kept = g.keys.filter { it.frame < r.first } +
+                    g.keys.filter { it.frame > r.last }.map { CelKey(it.frame - len, it.celId) }
+                g.keys = tidyKeys(if (after != null && kept.none { it.frame == r.first }) kept + CelKey(r.first, after) else kept)
+            }
+            engine.frameCount -= len
+            engine.rangeStart = -1
+            engine.rangeEnd = -1
+            engine.currentFrame = engine.currentFrame.coerceIn(0, engine.frameCount - 1)
+            true
+        }
+    }
+
+    /** Plays (and can export) frames [a]..[b] only; a negative [a] plays every frame again. */
+    fun setPlayRange(a: Int, b: Int) = post {
+        val r = if (a < 0) null else clampRange(a, b)
+        engine.rangeStart = r?.first ?: -1
+        engine.rangeEnd = r?.last ?: -1
+        if (playing) stopPlaybackInternal()
+        touchProperties()
+        requestState()
+    }
+
+    /** 0 loop, 1 ping-pong, 2 once. */
+    fun setPlayMode(mode: Int) = post {
+        engine.playMode = mode.coerceIn(0, 2)
+        if (playing) playStart = android.os.SystemClock.uptimeMillis()
+        touchProperties()
+        requestState()
+    }
+
+    fun setOnionOptions(colors: Int = engine.onionColors, allFolders: Boolean = engine.onionAllFolders) = post {
+        engine.onionColors = colors.coerceIn(0, ONION_COLOURS.size)
+        engine.onionAllFolders = allFolders
+        touchProperties()
+        requestState()
+    }
+
     fun setFps(value: Int) = post {
         engine.fps = value.coerceIn(1, 60)
         if (playing) playStart = android.os.SystemClock.uptimeMillis()
@@ -4399,26 +4558,33 @@ class DrawingSession(
      */
     fun onionOverlay(): Bitmap? {
         if (!engine.onionSkin || playing) return null
-        val g = engine.activeLayer?.let { engine.groupById(it.groupId) }?.takeIf { it.animated } ?: return null
-        val here = engine.exposedCel(g)
+        val active = engine.activeLayer?.let { engine.groupById(it.groupId) }?.takeIf { it.animated }
+        val folders = if (engine.onionAllFolders) engine.groups.filter { it.animated && it.visible }
+            else listOfNotNull(active)
+        if (folders.isEmpty()) return null
         val picks = ArrayList<Triple<Layer, Int, Float>>()
-        val seen = HashSet<Long>().apply { add(here); add(0L) }
-        fun collect(dir: Int, count: Int, tint: Int) {
-            var f = engine.currentFrame
-            var found = 0
-            while (found < count) {
-                f += dir
-                if (f < 0 || f >= engine.frameCount) break
-                val id = engine.exposedCel(g, f)
-                if (id in seen) continue
-                seen.add(id)
-                val layer = engine.layerById(id) ?: continue
-                found++
-                picks.add(Triple(layer, tint, engine.onionOpacity * (1f - (found - 1) * 0.3f).coerceAtLeast(0.25f)))
+        // Tint 0: the cel's own colours.
+        val colours = ONION_COLOURS.getOrNull(engine.onionColors) ?: (0 to 0)
+        for (g in folders) {
+            val here = engine.exposedCel(g)
+            val seen = HashSet<Long>().apply { add(here); add(0L) }
+            fun collect(dir: Int, count: Int, tint: Int) {
+                var f = engine.currentFrame
+                var found = 0
+                while (found < count) {
+                    f += dir
+                    if (f < 0 || f >= engine.frameCount) break
+                    val id = engine.exposedCel(g, f)
+                    if (id in seen) continue
+                    seen.add(id)
+                    val layer = engine.layerById(id) ?: continue
+                    found++
+                    picks.add(Triple(layer, tint, engine.onionOpacity * (1f - (found - 1) * 0.3f).coerceAtLeast(0.25f)))
+                }
             }
+            collect(-1, engine.onionBefore, colours.first)
+            collect(1, engine.onionAfter, colours.second)
         }
-        collect(-1, engine.onionBefore, 0xFFE0383E.toInt())
-        collect(1, engine.onionAfter, 0xFF2FAF5A.toInt())
         if (picks.isEmpty()) return null
         val key = picks.joinToString { "${it.first.id}:${it.first.revision}:${it.second}:${it.third}" } + ":${engine.width}x${engine.height}"
         if (key == onionKey && onionBitmap != null) return onionBitmap
@@ -4432,7 +4598,7 @@ class DrawingSession(
         // Furthest first, so the nearest frames sit on top.
         for ((layer, tint, alpha) in picks.reversed()) {
             val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN)
+                if (tint != 0) colorFilter = android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN)
                 this.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
             }
             layer.tiles.drawInto(c, p)
@@ -4466,11 +4632,13 @@ class DrawingSession(
     }
 
     private fun startPlaybackInternal() {
-        val n = engine.frameCount
+        val range = engine.playRange()
+        val first = range.first
+        val n = range.last - range.first + 1
         if (n < 2 || engine.width <= 0) return
         if (adjusting) commitAdjustmentInternal()
         if (blockedByPreview()) return
-        val key = "${history.version}:$n:${engine.width}x${engine.height}:" +
+        val key = "${history.version}:$first:$n:${engine.width}x${engine.height}:" +
             engine.groups.filter { it.animated }.joinToString { "${it.id}${it.keys}${it.visible}${it.opacity}" } +
             engine.layers.joinToString { "${it.id}:${it.revision}:${it.visible}" }
         if (playFrames == null || playFramesKey != key || playFrames?.size != n) {
@@ -4486,7 +4654,7 @@ class DrawingSession(
                     for (f in 0 until n) {
                         OpCancel.check()
                         OpCancel.progress = f / n.toFloat()
-                        frames[f] = engine.renderFrame(f, maxPx)
+                        frames[f] = engine.renderFrame(first + f, maxPx)
                     }
                 }
             }
@@ -4499,9 +4667,32 @@ class DrawingSession(
             playFrames = frames
             playFramesKey = key
         }
+        playFirst = first
         playing = true
         playStart = android.os.SystemClock.uptimeMillis()
         requestState()
+    }
+
+    /** The first frame of what is playing (prepared frames are counted from it). */
+    @Volatile private var playFirst = 0
+
+    /**
+     * Which prepared frame shows after [step] frame times, in the play mode;
+     * -1 once a single play has finished.
+     */
+    internal fun playStep(step: Long, n: Int): Int = when (engine.playMode) {
+        1 -> if (n < 2) 0 else {
+            val period = 2 * n - 2
+            val p = (step % period).toInt()
+            if (p < n) p else period - p
+        }
+        2 -> if (step >= n) -1 else step.toInt()
+        else -> (step % n).toInt()
+    }
+
+    private fun playStepNow(n: Int): Int {
+        val t = android.os.SystemClock.uptimeMillis() - playStart
+        return playStep(t * engine.fps / 1000L, n)
     }
 
     /** The frame being played (for the timeline), or -1. Any thread. */
@@ -4509,8 +4700,8 @@ class DrawingSession(
         if (!playing) return -1
         val n = playFrames?.size ?: return -1
         if (n == 0) return -1
-        val t = android.os.SystemClock.uptimeMillis() - playStart
-        return ((t * engine.fps / 1000L) % n).toInt()
+        val i = playStepNow(n)
+        return playFirst + (if (i < 0) n - 1 else i)
     }
 
     /** Render thread: the frame to show while playing, or null. */
@@ -4518,8 +4709,12 @@ class DrawingSession(
         if (!playing) return null
         val frames = playFrames ?: return null
         if (frames.isEmpty()) return null
-        val t = android.os.SystemClock.uptimeMillis() - playStart
-        val i = ((t * engine.fps / 1000L) % frames.size).toInt()
+        val i = playStepNow(frames.size)
+        if (i < 0) {
+            // Played once: stop on the last frame.
+            post { if (playing && playStepNow(frames.size) < 0) stopPlaybackInternal() }
+            return frames[frames.size - 1]
+        }
         return frames[i]
     }
 
@@ -6939,6 +7134,12 @@ class DrawingSession(
             vanishingPoints = engine.guides.vpCount,
             frameCount = engine.frameCount,
             fps = engine.fps,
+            onionColors = engine.onionColors,
+            onionAllFolders = engine.onionAllFolders,
+            playMode = engine.playMode,
+            rangeStart = if (engine.hasPlayRange) engine.rangeStart else -1,
+            rangeEnd = if (engine.hasPlayRange) engine.rangeEnd else -1,
+            framesCopied = frameClip?.length ?: 0,
             currentFrame = engine.currentFrame,
             tracks = timelineTracks(),
             onionSkin = engine.onionSkin,

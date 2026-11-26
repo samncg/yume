@@ -71,6 +71,15 @@ data class EditorUiState(
     val onionOpacity: Float = 0.35f,
     /** The animation is playing (from its prepared frames). */
     val playing: Boolean = false,
+    /** Onion skin colours (see ONION_COLOURS; its size = the cels' own colours) and whether every folder shows. */
+    val onionColors: Int = 0,
+    val onionAllFolders: Boolean = false,
+    /** Playback: 0 loop, 1 ping-pong, 2 once; the play range (-1: every frame). */
+    val playMode: Int = 0,
+    val rangeStart: Int = -1,
+    val rangeEnd: Int = -1,
+    /** Frames have been copied and can be pasted. */
+    val framesCopied: Int = 0,
     val fisheyePoints: Int = 4,
     /** Pattern mode: 0 off, 1 tile, 2 brick, 3 half drop. */
     val patternMode: Int = 0,

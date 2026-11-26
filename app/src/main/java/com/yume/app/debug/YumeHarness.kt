@@ -9958,6 +9958,100 @@ object YumeHarness {
                     "MP4 ${pass(mp4Ok)} (${mp4.size} B, $mp4Info), PNG zip ${pass(pngOk)}, frame put back ${pass(restored)}\n")
                 scratch.deleteRecursively()
             }
+            // Frame ranges: copy / paste (as new drawings), duplicate, delete, undo.
+            run {
+                val y = DrawingEngine(w, h)
+                y.backgroundColor = BG
+                y.newLayer("BG")
+                val ys = DrawingSession("anim2", "Y", y, History())
+                identityView(ys, w, h)
+                ys.presets = com.yume.app.engine.BrushLibrary.defaults
+                ys.assist = 0f
+                ys.quickShapeEnabled = false
+                pick(ys, pen, pen.category)
+                ys.setBrushSize(12f)
+                ys.runCommands()
+                fun ydot(x: Float, yy: Float) {
+                    ys.pushInput(InputEvent.Down(0, x, yy, 1f, 0f, false, false))
+                    ys.pushInput(InputEvent.Move(0, floatArrayOf(x + 4f), floatArrayOf(yy), floatArrayOf(1f), 0f))
+                    ys.pushInput(InputEvent.Up(0))
+                    ys.runInput(); ys.runCommands()
+                }
+                fun yinked(x: Int, yy: Int): Boolean {
+                    y.compositeAll()
+                    return ((y.compositePixel(x, yy) shr 16) and 255) < 128
+                }
+                fun yf(f: Int): String {
+                    ys.setFrame(f); ys.runCommands()
+                    return "${if (yinked(52, 50)) "A" else "-"}${if (yinked(152, 150)) "B" else "-"}"
+                }
+                ys.newAnimationFolder(); ys.runCommands()
+                val yg = y.groups.first { it.animated }
+                ydot(50f, 50f)
+                ys.setFrame(2); ys.runCommands()
+                ydot(150f, 150f)
+                val c1 = yg.keys.first { it.frame == 0 }.celId
+                val c2 = yg.keys.first { it.frame == 2 }.celId
+                val n0 = y.frameCount
+                ys.copyFrames(0, 2); ys.runCommands()
+                ys.publishIfNeeded()
+                val copied = ys.uiState.value.framesCopied == 3
+                ys.pasteFrames(4); ys.runCommands()
+                val k4 = yg.keys.firstOrNull { it.frame == 4 }?.celId ?: 0L
+                val k6 = yg.keys.firstOrNull { it.frame == 6 }?.celId ?: 0L
+                val pasted = y.frameCount == n0 + 3 && yf(4) == "A-" && yf(5) == "--" && yf(6) == "-B" && yf(7) == "--" &&
+                    k4 != 0L && k4 != c1 && k6 != 0L && k6 != c2 && y.layers.count { it.groupId == yg.id } == 4 && yf(0) == "A-"
+                ys.duplicateFrames(0, 0); ys.runCommands()
+                val duped = y.frameCount == n0 + 4 && yf(1) == "A-" && yf(2) == "--" && yf(3) == "-B"
+                ys.deleteFrames(1, 1); ys.runCommands()
+                val delOne = y.frameCount == n0 + 3 && yf(1) == "--" && yf(2) == "-B"
+                // B holds over the next frame, then the deletion covers part of the hold.
+                ys.removeKey(yg.id, 3); ys.runCommands()
+                val holds = yf(3) == "-B" && yf(4) == "A-"
+                ys.deleteFrames(2, 3); ys.runCommands()
+                val delHold = y.frameCount == n0 + 1 && yf(1) == "--" && yf(2) == "A-"
+                ys.undo(); ys.runCommands()
+                val undoDel = y.frameCount == n0 + 3 && yf(2) == "-B" && yf(3) == "-B"
+                out.append("anim frames: copy ${pass(copied)}, paste as new cels ${pass(pasted)}, duplicate ${pass(duped)}, " +
+                    "delete ${pass(delOne)}, delete over a hold ${pass(holds && delHold)}, undo ${pass(undoDel)}\n")
+                // A cel dragged along the timeline takes its hold with it.
+                ys.moveCel(yg.id, 2, 8); ys.runCommands()
+                val moved = yf(2) == "--" && yf(3) == "--" && yf(4) == "A-" && yf(8) == "-B" && yf(9) == "-B" && yf(10) == "--"
+                ys.undo(); ys.runCommands()
+                val moveUndone = yf(2) == "-B" && yf(3) == "-B" && yf(8) == "--"
+                out.append("anim move cel: with its hold ${pass(moved)}, undo ${pass(moveUndone)}\n")
+                // Play modes and the play range.
+                fun steps(mode: Int, n: Int, count: Int): String {
+                    ys.setPlayMode(mode); ys.runCommands()
+                    return (0 until count).joinToString(",") { ys.playStep(it.toLong(), n).toString() }
+                }
+                val loop = steps(0, 3, 5) == "0,1,2,0,1"
+                val ping = steps(1, 3, 7) == "0,1,2,1,0,1,2"
+                val once = steps(2, 3, 5) == "0,1,2,-1,-1"
+                ys.setPlayRange(5, 2); ys.runCommands(); ys.publishIfNeeded()
+                val range = y.playRange() == 2..5 && ys.uiState.value.rangeStart == 2 && ys.uiState.value.rangeEnd == 5
+                ys.setPlayRange(-1, -1); ys.runCommands(); ys.publishIfNeeded()
+                val cleared = y.playRange() == 0 until y.frameCount && ys.uiState.value.rangeStart == -1
+                out.append("anim playback: loop ${pass(loop)}, ping-pong ${pass(ping)}, once ${pass(once)}, play range ${pass(range)}, cleared ${pass(cleared)}\n")
+                // Onion skins in the cels' own colours, or tinted.
+                ys.setFrame(1); ys.runCommands()
+                ys.focusTrack(yg.id, 1); ys.runCommands()
+                ys.setOnionSkin(true, before = 1, after = 0); ys.setOnionOptions(colors = com.yume.app.engine.ONION_COLOURS.size); ys.runCommands()
+                fun onionAtA(): Int {
+                    val b = ys.onionOverlay() ?: return 0
+                    val sx = b.width.toFloat() / w
+                    return b.getPixel((52 * sx).toInt(), (50 * sx).toInt())
+                }
+                val own = onionAtA().let { p -> (p ushr 24) > 0 && ((p shr 16) and 255) < 80 && ((p shr 8) and 255) < 80 }
+                ys.setOnionOptions(colors = 0); ys.runCommands()
+                val tinted = onionAtA().let { p -> (p ushr 24) > 0 && ((p shr 16) and 255) > 150 && ((p shr 8) and 255) < 120 }
+                // Settings survive a save.
+                ys.setOnionOptions(colors = 2, allFolders = true); ys.setPlayMode(1); ys.setPlayRange(1, 3); ys.runCommands()
+                val y2 = DrawingEngine(w, h)
+                y2.loadExtras(y.extrasJson())
+                val kept = y2.onionColors == 2 && y2.onionAllFolders && y2.playMode == 1 && y2.rangeStart == 1 && y2.rangeEnd == 3
+                out.append("anim onion: own colours ${pass(own)}, tinted ${pass(tinted)}; settings survive a save ${pass(kept)}\n")
+            }
         } catch (t: Throwable) {
             out.append("anim: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
             Log.e(TAG, "anim", t)

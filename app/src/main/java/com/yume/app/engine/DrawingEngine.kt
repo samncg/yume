@@ -21,6 +21,13 @@ import kotlin.math.min
  * strokes and layer edits report, which keeps frame cost proportional to what
  * actually changed rather than to the document size.
  */
+/** Onion skin tints, (earlier frames, later frames). */
+val ONION_COLOURS: List<Pair<Int, Int>> = listOf(
+    0xFFE0383E.toInt() to 0xFF2FAF5A.toInt(),
+    0xFF3A7BE0.toInt() to 0xFFF08A24.toInt(),
+    0xFF9B59D0.toInt() to 0xFF1FA89A.toInt()
+)
+
 class DrawingEngine(val width: Int, val height: Int) {
 
     /**
@@ -122,6 +129,13 @@ class DrawingEngine(val width: Int, val height: Int) {
             put("onionBefore", onionBefore)
             put("onionAfter", onionAfter)
             put("onionOpacity", onionOpacity.toDouble())
+            if (onionColors != 0) put("onionColors", onionColors)
+            if (onionAllFolders) put("onionAll", true)
+            if (playMode != 0) put("playMode", playMode)
+            if (rangeStart >= 0 && rangeEnd >= rangeStart) {
+                put("rangeStart", rangeStart)
+                put("rangeEnd", rangeEnd)
+            }
         })
     }.toString()
 
@@ -139,6 +153,11 @@ class DrawingEngine(val width: Int, val height: Int) {
             onionBefore = a.optInt("onionBefore", 1).coerceIn(0, 5)
             onionAfter = a.optInt("onionAfter", 1).coerceIn(0, 5)
             onionOpacity = a.optDouble("onionOpacity", 0.35).toFloat().coerceIn(0.05f, 1f)
+            onionColors = a.optInt("onionColors", 0).coerceIn(0, ONION_COLOURS.size)
+            onionAllFolders = a.optBoolean("onionAll", false)
+            playMode = a.optInt("playMode", 0).coerceIn(0, 2)
+            rangeStart = a.optInt("rangeStart", -1)
+            rangeEnd = a.optInt("rangeEnd", -1)
         }
         symmetryMirror = o.optBoolean("mirror", false)
         strokeCount = o.optLong("strokes", 0L).coerceAtLeast(0L)
@@ -2323,6 +2342,22 @@ class DrawingEngine(val width: Int, val height: Int) {
     @Volatile var onionBefore: Int = 1
     @Volatile var onionAfter: Int = 1
     @Volatile var onionOpacity: Float = 0.35f
+    /** Onion skin colours: an index into [ONION_COLOURS], or its size for the cels' own colours. */
+    @Volatile var onionColors: Int = 0
+    /** Onion skins of every animation folder, not only the one being drawn in. */
+    @Volatile var onionAllFolders: Boolean = false
+
+    /** Playback: 0 loop, 1 ping-pong (forwards then back), 2 once. */
+    @Volatile var playMode: Int = 0
+    /** The frames playback (and, when asked, export) covers; -1: the whole animation. */
+    @Volatile var rangeStart: Int = -1
+    @Volatile var rangeEnd: Int = -1
+
+    /** A play range is set and fits the animation. */
+    val hasPlayRange: Boolean get() = rangeStart in 0 until frameCount && rangeEnd in rangeStart until frameCount
+
+    /** The frames to play: the range when one is set and fits, else every frame. */
+    fun playRange(): IntRange = if (hasPlayRange) rangeStart..rangeEnd else 0 until frameCount
 
     /**
      * Frame [frame] composited like the canvas (groups, masks, clipping,
