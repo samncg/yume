@@ -60,10 +60,13 @@ enum class ExportFormat(val label: String, val ext: String, val mime: String, va
     AnimGif("Animated GIF", "gif", "image/gif"),
     AnimMp4("Animation video (MP4)", "mp4", "video/mp4"),
     AnimWebp("Animated WebP", "webp", "image/webp"),
-    AnimPngs("Animation frames (PNG zip)", "zip", "application/zip");
+    AnimPngs("Animation frames (PNG zip)", "zip", "application/zip"),
+    AnimApng("Animated PNG (APNG)", "png", "image/png"),
+    AnimSheet("Sprite sheet (PNG)", "png", "image/png");
 
     /** Needs an animation (the export dialog shows it only then). */
-    val animation: Boolean get() = this == AnimGif || this == AnimMp4 || this == AnimWebp || this == AnimPngs
+    val animation: Boolean get() = this == AnimGif || this == AnimMp4 || this == AnimWebp || this == AnimPngs ||
+        this == AnimApng || this == AnimSheet
 }
 
 /**

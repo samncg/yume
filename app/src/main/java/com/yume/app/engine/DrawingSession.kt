@@ -4514,6 +4514,21 @@ class DrawingSession(
         requestState()
     }
 
+    /** The animation's sound: a file in the document's folder (null: none). Saved with the document. */
+    fun setAudio(file: String?, name: String?) = post {
+        engine.audioFile = file
+        engine.audioName = if (file == null) null else name
+        engine.audioMuted = false
+        touchProperties()
+        requestState()
+    }
+
+    fun setAudioMuted(muted: Boolean) = post {
+        engine.audioMuted = muted
+        touchProperties()
+        requestState()
+    }
+
     /** 0 loop, 1 ping-pong, 2 once. */
     fun setPlayMode(mode: Int) = post {
         engine.playMode = mode.coerceIn(0, 2)
@@ -7140,6 +7155,9 @@ class DrawingSession(
             rangeStart = if (engine.hasPlayRange) engine.rangeStart else -1,
             rangeEnd = if (engine.hasPlayRange) engine.rangeEnd else -1,
             framesCopied = frameClip?.length ?: 0,
+            audioFile = engine.audioFile,
+            audioName = engine.audioName,
+            audioMuted = engine.audioMuted,
             currentFrame = engine.currentFrame,
             tracks = timelineTracks(),
             onionSkin = engine.onionSkin,

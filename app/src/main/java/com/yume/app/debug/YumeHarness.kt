@@ -9956,6 +9956,106 @@ object YumeHarness {
                 val restored = x.currentFrame == 2
                 out.append("anim export: GIF ${pass(gifOk)} (${gif.size} B), WebP ${pass(webpOk)} ($anmf frames, ${webp.size} B), " +
                     "MP4 ${pass(mp4Ok)} (${mp4.size} B, $mp4Info), PNG zip ${pass(pngOk)}, frame put back ${pass(restored)}\n")
+                // APNG: three frames, each rebuilt as a still PNG and decoded by Android.
+                val apng = export(com.yume.app.data.ExportFormat.AnimApng)
+                val chunks = com.yume.app.data.AnimationExport.pngChunks(apng).orEmpty()
+                val actl = chunks.firstOrNull { it.first == "acTL" }?.second
+                val ihdr = chunks.firstOrNull { it.first == "IHDR" }?.second
+                var apngOk = actl != null && ihdr != null && com.yume.app.data.AnimationExport.be32(actl, 0) == 3 && chunks.count { it.first == "fcTL" } == 3
+                if (apngOk && ihdr != null) {
+                    // Frame by frame: the image data after each fcTL.
+                    val framesData = ArrayList<java.io.ByteArrayOutputStream>()
+                    for ((id, data) in chunks) {
+                        when (id) {
+                            "fcTL" -> framesData.add(java.io.ByteArrayOutputStream())
+                            "IDAT" -> framesData.lastOrNull()?.write(data)
+                            "fdAT" -> framesData.lastOrNull()?.write(data, 4, data.size - 4)
+                        }
+                    }
+                    fun chunk(o: java.io.ByteArrayOutputStream, id: String, d: ByteArray) {
+                        val t = id.toByteArray(Charsets.US_ASCII)
+                        o.write(byteArrayOf((d.size ushr 24).toByte(), (d.size ushr 16).toByte(), (d.size ushr 8).toByte(), d.size.toByte()))
+                        o.write(t); o.write(d)
+                        val c = java.util.zip.CRC32(); c.update(t); c.update(d)
+                        val v = c.value.toInt()
+                        o.write(byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte()))
+                    }
+                    for ((i, fd) in framesData.withIndex()) {
+                        val png = java.io.ByteArrayOutputStream()
+                        png.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
+                        chunk(png, "IHDR", ihdr); chunk(png, "IDAT", fd.toByteArray()); chunk(png, "IEND", ByteArray(0))
+                        val bytes = png.toByteArray()
+                        val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (b == null || i > 2 || !near(b.getPixel(100, 75), colors[i], 4)) apngOk = false
+                        b?.recycle()
+                    }
+                    if (framesData.size != 3) apngOk = false
+                }
+                // Sprite sheet: 2 x 2 cells of 200 x 150, three frames in order.
+                val sheet = export(com.yume.app.data.ExportFormat.AnimSheet)
+                val sb = if (sheet.isEmpty()) null else BitmapFactory.decodeByteArray(sheet, 0, sheet.size)
+                val sheetOk = sb != null && sb.width == 400 && sb.height == 300 &&
+                    near(sb.getPixel(100, 75), colors[0], 4) && near(sb.getPixel(300, 75), colors[1], 4) && near(sb.getPixel(100, 225), colors[2], 4) &&
+                    (sb.getPixel(300, 225) ushr 24) == 0
+                sb?.recycle()
+                // Only frames 2-3: a GIF of two frames, green first.
+                val bo = java.io.ByteArrayOutputStream()
+                val rangedOk0 = com.yume.app.data.AnimationExport.write(xs, com.yume.app.data.ExportFormat.AnimGif, bo, scratch, range = 1..2)
+                val rgif = bo.toByteArray()
+                @Suppress("DEPRECATION")
+                val rmovie = if (!rangedOk0 || rgif.isEmpty()) null else android.graphics.Movie.decodeByteArray(rgif, 0, rgif.size)
+                var rangedOk = rmovie != null && rmovie.duration() == 200
+                if (rmovie != null) {
+                    val bmp = Bitmap.createBitmap(rmovie.width(), rmovie.height(), Bitmap.Config.ARGB_8888)
+                    @Suppress("DEPRECATION") rmovie.setTime(50)
+                    @Suppress("DEPRECATION") rmovie.draw(Canvas(bmp), 0f, 0f)
+                    if (!near(bmp.getPixel(100, 75), colors[1], 10)) rangedOk = false
+                    bmp.recycle()
+                }
+                out.append("anim export 2: APNG ${pass(apngOk)} (${apng.size} B), sprite sheet ${pass(sheetOk)}, play range only ${pass(rangedOk)}\n")
+                // Sound: a second of 440 Hz as WAV; its waveform, and an MP4 that carries it.
+                val wav = java.io.File(scratch, "tone.wav")
+                run {
+                    val rate = 44100
+                    val samples = rate
+                    val data = java.nio.ByteBuffer.allocate(samples * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until samples) {
+                        val v = (kotlin.math.sin(2 * Math.PI * 440 * i / rate) * 16000).toInt().toShort()
+                        data.putShort(v); data.putShort(v)
+                    }
+                    val head = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    head.put("RIFF".toByteArray()); head.putInt(36 + samples * 4); head.put("WAVE".toByteArray())
+                    head.put("fmt ".toByteArray()); head.putInt(16); head.putShort(1); head.putShort(2); head.putInt(rate)
+                    head.putInt(rate * 4); head.putShort(4); head.putShort(16)
+                    head.put("data".toByteArray()); head.putInt(samples * 4)
+                    wav.writeBytes(head.array() + data.array())
+                }
+                val peaks = com.yume.app.data.AnimationAudio.peaks(wav)
+                val loud = peaks?.maxOrNull() ?: 0f
+                val peaksOk = peaks != null && peaks.size in 95..105 && loud in 0.4f..0.55f
+                val durOk = com.yume.app.data.AnimationAudio.durationMs(wav) in 950L..1050L
+                val bo2 = java.io.ByteArrayOutputStream()
+                val soundWritten = com.yume.app.data.AnimationExport.write(xs, com.yume.app.data.ExportFormat.AnimMp4, bo2, scratch, audio = wav)
+                val mf2 = java.io.File(scratch, "sound.mp4").also { it.writeBytes(bo2.toByteArray()) }
+                var tracks = ""
+                var soundOk = soundWritten
+                val ex = android.media.MediaExtractor()
+                try {
+                    ex.setDataSource(mf2.absolutePath)
+                    var audioUs = -1L
+                    var video = false
+                    for (i in 0 until ex.trackCount) {
+                        val f = ex.getTrackFormat(i)
+                        val mime = f.getString(android.media.MediaFormat.KEY_MIME) ?: ""
+                        tracks += "$mime "
+                        if (mime.startsWith("video/")) video = true
+                        if (mime.startsWith("audio/")) audioUs = if (f.containsKey(android.media.MediaFormat.KEY_DURATION)) f.getLong(android.media.MediaFormat.KEY_DURATION) else 0L
+                    }
+                    tracks += "audio ${audioUs / 1000} ms"
+                    // Three frames at 10 fps: 0.3 s of sound (AAC frames round it a little).
+                    if (!video || audioUs !in 250_000L..400_000L) soundOk = false
+                } catch (t: Throwable) { soundOk = false } finally { ex.release(); mf2.delete() }
+                out.append("anim sound: waveform ${pass(peaksOk)} (${peaks?.size} peaks, max $loud), length ${pass(durOk)}, MP4 with sound ${pass(soundOk)} ($tracks)\n")
                 scratch.deleteRecursively()
             }
             // Frame ranges: copy / paste (as new drawings), duplicate, delete, undo.
@@ -10046,10 +10146,15 @@ object YumeHarness {
                 ys.setOnionOptions(colors = 0); ys.runCommands()
                 val tinted = onionAtA().let { p -> (p ushr 24) > 0 && ((p shr 16) and 255) > 150 && ((p shr 8) and 255) < 120 }
                 // Settings survive a save.
-                ys.setOnionOptions(colors = 2, allFolders = true); ys.setPlayMode(1); ys.setPlayRange(1, 3); ys.runCommands()
+                ys.setOnionOptions(colors = 2, allFolders = true); ys.setPlayMode(1); ys.setPlayRange(1, 3)
+                ys.setAudio("sound_1.wav", "Tone"); ys.setAudioMuted(true); ys.runCommands()
                 val y2 = DrawingEngine(w, h)
                 y2.loadExtras(y.extrasJson())
-                val kept = y2.onionColors == 2 && y2.onionAllFolders && y2.playMode == 1 && y2.rangeStart == 1 && y2.rangeEnd == 3
+                // A saved sound name that reaches outside the document is refused.
+                val y3 = DrawingEngine(w, h)
+                y3.loadExtras(y.extrasJson().replace("sound_1.wav", "../escape.wav"))
+                val kept = y2.onionColors == 2 && y2.onionAllFolders && y2.playMode == 1 && y2.rangeStart == 1 && y2.rangeEnd == 3 &&
+                    y2.audioFile == "sound_1.wav" && y2.audioName == "Tone" && y2.audioMuted && y3.audioFile == null
                 out.append("anim onion: own colours ${pass(own)}, tinted ${pass(tinted)}; settings survive a save ${pass(kept)}\n")
             }
         } catch (t: Throwable) {

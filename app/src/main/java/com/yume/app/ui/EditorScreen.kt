@@ -67,6 +67,7 @@ import com.yume.app.engine.DrawingSession
 import com.yume.app.engine.EditorUiState
 import com.yume.app.engine.Tool
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -132,6 +133,20 @@ fun EditorScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri -> if (uri != null) controller.setReference(uri) }
     val reference by controller.reference.collectAsStateWithLifecycle()
+    // The animation's sound: picked, copied into the document, played with the timeline.
+    val soundScope = androidx.compose.runtime.rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val soundLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) soundScope.launch {
+            if (!controller.importAudio(uri)) {
+                android.widget.Toast.makeText(context, "That file could not be read as sound.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    val sound = remember(state.audioFile) { state.audioFile?.let { TimelineSound(controller.audioFile(it)) } }
+    androidx.compose.runtime.DisposableEffect(sound) { onDispose { sound?.release() } }
     var exportOpen by remember { mutableStateOf(false) }
     // The animation timeline along the bottom (opened from Actions).
     var timelineOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -229,6 +244,9 @@ fun EditorScreen(
                 state = state,
                 session = session,
                 onClose = { timelineOpen = false },
+                sound = sound,
+                onAddSound = { soundLauncher.launch("audio/*") },
+                onRemoveSound = { controller.removeAudio() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .onGloballyPositioned { c ->
@@ -694,7 +712,9 @@ fun EditorScreen(
         if (exportOpen) {
             ExportDialog(
                 controller, state.width, state.height, onDismiss = { exportOpen = false },
-                frames = if (state.tracks.isEmpty()) 1 else state.frameCount, fps = state.fps
+                frames = if (state.tracks.isEmpty()) 1 else state.frameCount, fps = state.fps,
+                range = if (state.rangeStart >= 0) state.rangeStart..state.rangeEnd else null,
+                hasSound = state.audioFile != null && !state.audioMuted
             )
         }
 

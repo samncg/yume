@@ -31,19 +31,44 @@ object AnimationExport {
         ExportFormat.AnimGif -> 800
         ExportFormat.AnimMp4 -> 1920
         ExportFormat.AnimWebp -> 1600
+        ExportFormat.AnimApng -> 1600
+        ExportFormat.AnimSheet -> 1024
         else -> 4096
     }
 
-    fun write(session: DrawingSession, format: ExportFormat, out: OutputStream, scratch: File): Boolean {
+    /** A sprite sheet's long edge at most. */
+    const val SHEET_MAX = 8192
+
+    /**
+     * Writes the animation in [format]: every frame, or only [range] when
+     * given. [audio], when given, becomes the MP4's sound (from the range's
+     * start).
+     */
+    fun write(
+        session: DrawingSession,
+        format: ExportFormat,
+        out: OutputStream,
+        scratch: File,
+        range: IntRange? = null,
+        audio: File? = null
+    ): Boolean {
         val engine = session.engine
-        val n = engine.frameCount
+        val all = 0 until engine.frameCount
+        val frames = range?.let { maxOf(it.first, 0)..minOf(it.last, engine.frameCount - 1) }?.takeIf { !it.isEmpty() } ?: all
+        val first = frames.first
+        val n = frames.last - frames.first + 1
         if (n < 1) return false
-        val maxPx = min(maxEdge(format), max(engine.width, engine.height))
+        var maxPx = min(maxEdge(format), max(engine.width, engine.height))
+        if (format == ExportFormat.AnimSheet) {
+            // The sheet itself stays within SHEET_MAX.
+            val cols = kotlin.math.ceil(kotlin.math.sqrt(n.toDouble())).toInt()
+            maxPx = min(maxPx, SHEET_MAX / cols)
+        }
         val keep = engine.currentFrame
         val transparent = engine.isTransparentBackground
         fun frame(f: Int): Bitmap? {
             var b: Bitmap? = null
-            if (!session.runOnOwner(120_000L) { b = engine.renderFrame(f, maxPx) }) return null
+            if (!session.runOnOwner(120_000L) { b = engine.renderFrame(first + f, maxPx) }) return null
             Exporter.progress = (f + 1f) / n
             return b
         }
@@ -52,11 +77,24 @@ object AnimationExport {
                 ExportFormat.AnimGif -> writeGif(n, engine.fps, transparent, out, ::frame)
                 ExportFormat.AnimWebp -> writeWebp(n, engine.fps, out, ::frame)
                 ExportFormat.AnimPngs -> writePngs(n, out, ::frame)
+                ExportFormat.AnimApng -> writeApng(n, engine.fps, out, ::frame)
+                ExportFormat.AnimSheet -> writeSheet(n, out, ::frame)
                 ExportFormat.AnimMp4 -> {
                     val tmp = File(scratch, "animation-tmp.mp4")
-                    val ok = writeMp4(n, engine.fps, tmp, frame = ::frame)
-                    if (ok) tmp.inputStream().use { it.copyTo(out) }
+                    var ok = writeMp4(n, engine.fps, tmp, frame = ::frame)
+                    var result = tmp
+                    if (ok && audio != null && audio.exists()) {
+                        // The sound for the frames exported, then both in one file.
+                        val sound = File(scratch, "animation-sound.m4a")
+                        val both = File(scratch, "animation-with-sound.mp4")
+                        val startUs = first * 1_000_000L / engine.fps
+                        val lenUs = n * 1_000_000L / engine.fps
+                        if (AnimationAudio.encodeAac(audio, startUs, lenUs, sound) && AnimationAudio.mux(tmp, sound, both)) result = both
+                        sound.delete()
+                    }
+                    if (ok) result.inputStream().use { it.copyTo(out) }
                     tmp.delete()
+                    File(scratch, "animation-with-sound.mp4").delete()
                     ok
                 }
                 else -> false
@@ -82,6 +120,118 @@ object AnimationExport {
         }
         zip.finish()
         return true
+    }
+
+    // ------------------------------------------------------------- APNG
+
+    /**
+     * Animated PNG: each frame encoded by Android's own PNG encoder, its
+     * image data then carried in fcTL / fdAT chunks. A viewer without APNG
+     * support shows the first frame.
+     */
+    fun writeApng(n: Int, fps: Int, out: OutputStream, frame: (Int) -> Bitmap?): Boolean {
+        val body = ByteArrayOutputStream()
+        var ihdr: ByteArray? = null
+        var seq = 0
+        for (f in 0 until n) {
+            val b = frame(f) ?: return false
+            // Every frame RGBA, so they share one header.
+            b.setHasAlpha(true)
+            val png = ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            b.recycle()
+            val chunks = pngChunks(png) ?: return false
+            val head = chunks.firstOrNull { it.first == "IHDR" }?.second ?: return false
+            if (ihdr == null) ihdr = head else if (!head.contentEquals(ihdr)) return false
+            val w = be32(head, 0)
+            val h = be32(head, 4)
+            // fcTL: the whole canvas, 1/fps seconds, replacing what was there.
+            val fctl = ByteArrayOutputStream().apply {
+                write(be32b(seq++)); write(be32b(w)); write(be32b(h)); write(be32b(0)); write(be32b(0))
+                write(be16b(1)); write(be16b(fps.coerceIn(1, 1000)))
+                write(1) // dispose: to transparent
+                write(0) // blend: source
+            }.toByteArray()
+            writePngChunk(body, "fcTL", fctl)
+            for ((id, data) in chunks) {
+                if (id != "IDAT") continue
+                if (f == 0) writePngChunk(body, "IDAT", data)
+                else writePngChunk(body, "fdAT", be32b(seq++) + data)
+            }
+        }
+        val head = ihdr ?: return false
+        out.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
+        val file = ByteArrayOutputStream()
+        writePngChunk(file, "IHDR", head)
+        writePngChunk(file, "acTL", be32b(n) + be32b(0)) // n frames, loop forever
+        out.write(file.toByteArray())
+        out.write(body.toByteArray())
+        val end = ByteArrayOutputStream().also { writePngChunk(it, "IEND", ByteArray(0)) }
+        out.write(end.toByteArray())
+        out.flush()
+        return true
+    }
+
+    /** A PNG file's chunks (type, data), or null when it is not a PNG. */
+    internal fun pngChunks(png: ByteArray): List<Pair<String, ByteArray>>? {
+        if (png.size < 8 || png[1] != 'P'.code.toByte() || png[2] != 'N'.code.toByte()) return null
+        val out = ArrayList<Pair<String, ByteArray>>()
+        var q = 8
+        while (q + 12 <= png.size) {
+            val len = be32(png, q)
+            if (len < 0 || q + 12 + len > png.size) return null
+            val id = String(png, q + 4, 4, Charsets.US_ASCII)
+            out.add(id to png.copyOfRange(q + 8, q + 8 + len))
+            q += 12 + len
+            if (id == "IEND") break
+        }
+        return out
+    }
+
+    private fun writePngChunk(out: ByteArrayOutputStream, id: String, data: ByteArray) {
+        val type = id.toByteArray(Charsets.US_ASCII)
+        out.write(be32b(data.size))
+        out.write(type)
+        out.write(data)
+        val crc = java.util.zip.CRC32()
+        crc.update(type)
+        crc.update(data)
+        out.write(be32b(crc.value.toInt()))
+    }
+
+    internal fun be32(b: ByteArray, at: Int): Int =
+        ((b[at].toInt() and 255) shl 24) or ((b[at + 1].toInt() and 255) shl 16) or ((b[at + 2].toInt() and 255) shl 8) or (b[at + 3].toInt() and 255)
+
+    private fun be32b(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
+    private fun be16b(v: Int) = byteArrayOf((v ushr 8).toByte(), v.toByte())
+
+    // ------------------------------------------------------------- sprite sheet
+
+    /** Every frame in one PNG, left to right then down, in a near-square grid. */
+    private fun writeSheet(n: Int, out: OutputStream, frame: (Int) -> Bitmap?): Boolean {
+        val cols = kotlin.math.ceil(kotlin.math.sqrt(n.toDouble())).toInt().coerceAtLeast(1)
+        val rows = (n + cols - 1) / cols
+        var sheet: Bitmap? = null
+        var canvas: Canvas? = null
+        var cw = 0
+        var ch = 0
+        try {
+            for (f in 0 until n) {
+                val b = frame(f) ?: return false
+                if (sheet == null) {
+                    cw = b.width
+                    ch = b.height
+                    sheet = Bitmap.createBitmap(cw * cols, ch * rows, Bitmap.Config.ARGB_8888)
+                    canvas = Canvas(sheet)
+                }
+                canvas!!.drawBitmap(b, ((f % cols) * cw).toFloat(), ((f / cols) * ch).toFloat(), null)
+                b.recycle()
+            }
+            sheet?.compress(Bitmap.CompressFormat.PNG, 100, out) ?: return false
+            out.flush()
+            return true
+        } finally {
+            sheet?.recycle()
+        }
     }
 
     // ------------------------------------------------------------- MP4

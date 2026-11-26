@@ -540,10 +540,14 @@ class EditorController(
                 com.yume.app.data.Exporter.writeOra(session, store.projectDir(projectId), out, scratch)
             }
             com.yume.app.data.ExportFormat.AnimGif, com.yume.app.data.ExportFormat.AnimMp4,
-            com.yume.app.data.ExportFormat.AnimWebp, com.yume.app.data.ExportFormat.AnimPngs -> {
+            com.yume.app.data.ExportFormat.AnimWebp, com.yume.app.data.ExportFormat.AnimPngs,
+            com.yume.app.data.ExportFormat.AnimApng, com.yume.app.data.ExportFormat.AnimSheet -> {
                 val scratch = java.io.File(store.cacheRoot(), "exports").apply { mkdirs() }
+                val engine = session.engine
+                val range = if (exportRangeOnly.value && engine.hasPlayRange) engine.playRange() else null
+                val sound = engine.audioFile?.takeIf { !engine.audioMuted }?.let { audioFile(it) }
                 withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.yume.app.data.AnimationExport.write(session, format, out, scratch)
+                    com.yume.app.data.AnimationExport.write(session, format, out, scratch, range, sound)
                 }
             }
             com.yume.app.data.ExportFormat.Timelapse -> {
@@ -554,6 +558,43 @@ class EditorController(
                 ok
             }
         }
+
+    /** Animation exports cover only the play range (when one is set). */
+    val exportRangeOnly = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** The document's sound file, by the name the document keeps. */
+    fun audioFile(name: String): java.io.File = java.io.File(store.projectDir(projectId), name)
+
+    /**
+     * Copies the sound at [uri] into the document (replacing any it had) and
+     * gives it to the animation; false when it cannot be read as sound.
+     */
+    suspend fun importAudio(uri: Uri): Boolean = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val session = _session.value ?: return@withContext false
+        val display = store.displayName(uri) ?: "Sound"
+        val ext = display.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 && it.all { ch -> ch.isLetterOrDigit() } } ?: "audio"
+        val dir = store.projectDir(projectId)
+        val name = "sound_${System.currentTimeMillis()}.$ext"
+        val target = java.io.File(dir, name)
+        val copied = runCatching { store.openInput(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } != null }.getOrDefault(false)
+        if (!copied || com.yume.app.data.AnimationAudio.durationMs(target) <= 0L) {
+            target.delete()
+            return@withContext false
+        }
+        // The old sound goes once the new one is in place.
+        val old = session.engine.audioFile
+        session.setAudio(name, display.substringBeforeLast('.'))
+        if (old != null && old != name) java.io.File(dir, old).delete()
+        true
+    }
+
+    /** Takes the sound off the animation and deletes its file. */
+    fun removeAudio() {
+        val session = _session.value ?: return
+        val old = session.engine.audioFile ?: return
+        session.setAudio(null, null)
+        java.io.File(store.projectDir(projectId), old).delete()
+    }
 
     private fun exportName(format: com.yume.app.data.ExportFormat): String {
         val safe = (_session.value?.title ?: "Yume").replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifBlank { "Yume" }

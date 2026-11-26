@@ -136,6 +136,13 @@ class DrawingEngine(val width: Int, val height: Int) {
                 put("rangeStart", rangeStart)
                 put("rangeEnd", rangeEnd)
             }
+            audioFile?.let { f ->
+                put("audio", org.json.JSONObject().apply {
+                    put("file", f)
+                    put("name", audioName ?: "Sound")
+                    if (audioMuted) put("muted", true)
+                })
+            }
         })
     }.toString()
 
@@ -158,6 +165,12 @@ class DrawingEngine(val width: Int, val height: Int) {
             playMode = a.optInt("playMode", 0).coerceIn(0, 2)
             rangeStart = a.optInt("rangeStart", -1)
             rangeEnd = a.optInt("rangeEnd", -1)
+            a.optJSONObject("audio")?.let { s ->
+                // Only a plain file name inside the document's folder.
+                audioFile = s.optString("file").takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('\\') && it != ".." }
+                audioName = s.optString("name", "Sound")
+                audioMuted = s.optBoolean("muted", false)
+            }
         }
         symmetryMirror = o.optBoolean("mirror", false)
         strokeCount = o.optLong("strokes", 0L).coerceAtLeast(0L)
@@ -2352,6 +2365,11 @@ class DrawingEngine(val width: Int, val height: Int) {
     /** The frames playback (and, when asked, export) covers; -1: the whole animation. */
     @Volatile var rangeStart: Int = -1
     @Volatile var rangeEnd: Int = -1
+
+    /** The animation's sound: a file in the document's folder, its name as shown, and whether it is muted. */
+    @Volatile var audioFile: String? = null
+    @Volatile var audioName: String? = null
+    @Volatile var audioMuted: Boolean = false
 
     /** A play range is set and fits the animation. */
     val hasPlayRange: Boolean get() = rangeStart in 0 until frameCount && rangeEnd in rangeStart until frameCount

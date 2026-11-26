@@ -52,6 +52,10 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.ViewWeek
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.yume.app.engine.DrawingSession
 import com.yume.app.engine.EditorUiState
 import com.yume.app.engine.ONION_COLOURS
@@ -61,6 +65,7 @@ import kotlin.math.abs
 private val CELL_W = 38.dp
 private val CELL_H = 40.dp
 private val NAME_W = 168.dp
+private val SOUND_H = 34.dp
 
 /** Playback speeds offered, frames per second. */
 private val FPS_STEPS = listOf(4, 6, 8, 10, 12, 15, 18, 24, 30)
@@ -120,8 +125,18 @@ private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.fol
  *   frames (copy, paste, duplicate, delete, play only those).
  */
 @Composable
-fun TimelineBar(state: EditorUiState, session: DrawingSession, onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun TimelineBar(
+    state: EditorUiState,
+    session: DrawingSession,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** The animation's sound, when it has one. */
+    sound: TimelineSound? = null,
+    onAddSound: (() -> Unit)? = null,
+    onRemoveSound: (() -> Unit)? = null
+) {
     val frames = state.frameCount
+    val stateNow0 = rememberUpdatedState(state)
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -134,13 +149,28 @@ fun TimelineBar(state: EditorUiState, session: DrawingSession, onClose: () -> Un
     var dragKey by remember { mutableStateOf<Triple<Long, Int, Int>?>(null) }
     // While playing: the frame on screen, followed by the ruler and the counter.
     var playFrame by remember { mutableStateOf(-1) }
+    val soundNow = rememberUpdatedState(sound)
     LaunchedEffect(state.playing) {
         playFrame = -1
         while (state.playing) {
             playFrame = session.playbackIndex()
+            val st = stateNow0.value
+            soundNow.value?.follow(playFrame, st.fps, playFrame >= 0, st.audioMuted, st.playMode == 1)
             kotlinx.coroutines.delay(30)
         }
         playFrame = -1
+        soundNow.value?.follow(0, state.fps, playing = false, muted = true, pingPong = false)
+    }
+    // Stepping through frames plays the bit of sound under each (lip sync).
+    var firstFrame by remember { mutableStateOf(true) }
+    LaunchedEffect(state.currentFrame) {
+        if (firstFrame) { firstFrame = false; return@LaunchedEffect }
+        val s = soundNow.value ?: return@LaunchedEffect
+        val st = stateNow0.value
+        if (st.playing || st.audioMuted) return@LaunchedEffect
+        if (s.startSnippet(st.currentFrame, st.fps)) {
+            try { kotlinx.coroutines.delay(s.snippetMs(st.fps)) } finally { s.stopSnippet() }
+        }
     }
     val shownFrame = if (playFrame >= 0) playFrame else state.currentFrame
     val thumbs = remember(state.layers) { state.layers.associate { it.id to it.thumb } }
@@ -268,6 +298,39 @@ fun TimelineBar(state: EditorUiState, session: DrawingSession, onClose: () -> Un
                         }
                     }
                 }
+                if (sound != null && state.audioFile != null) {
+                    Row(
+                        Modifier.height(SOUND_H).fillMaxWidth().padding(start = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "♪ ${state.audioName ?: "Sound"}", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.audioMuted) YumeColors.textDim else YumeColors.text,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SoundIcon(
+                            if (state.audioMuted) androidx.compose.material.icons.Icons.Rounded.VolumeOff else androidx.compose.material.icons.Icons.Rounded.VolumeUp,
+                            if (state.audioMuted) YumeColors.accent else YumeColors.textDim,
+                            if (state.audioMuted) "Unmute sound" else "Mute sound"
+                        ) { session.setAudioMuted(!state.audioMuted) }
+                        if (onRemoveSound != null) {
+                            YumeIconButton(Glyph.Close, onRemoveSound, size = 28.dp, iconSize = 13.dp, tint = YumeColors.textDim, label = "Remove sound")
+                        }
+                    }
+                } else if (onAddSound != null) {
+                    Box(Modifier.height(SOUND_H).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            "＋ Add sound",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = YumeColors.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable(onClick = onAddSound)
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
             // Frames.
             Column(Modifier.weight(1f).horizontalScroll(scroll)) {
@@ -375,6 +438,11 @@ fun TimelineBar(state: EditorUiState, session: DrawingSession, onClose: () -> Un
                         }
                     }
                 }
+                if (sound != null && state.audioFile != null) {
+                    Waveform(sound, frames, state.fps, state.audioMuted, shownFrame)
+                } else if (onAddSound != null) {
+                    Spacer(Modifier.height(SOUND_H))
+                }
             }
         }
     }
@@ -424,6 +492,67 @@ private suspend fun PointerInputScope.trackGestures(
                 if (!moved && to == f0) onMenu(f0) else onDrop(f0, to)
             }
         }
+    }
+}
+
+/** The sound under the frames: its loudness, one bar per few pixels, faint past its end. */
+@Composable
+private fun Waveform(sound: TimelineSound, frames: Int, fps: Int, muted: Boolean, here: Int) {
+    val peaks = sound.peaks
+    // Decoded once, in the background.
+    LaunchedEffect(sound) {
+        if (sound.peaks == null) {
+            sound.peaks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.yume.app.data.AnimationAudio.peaks(sound.file)
+            } ?: FloatArray(0)
+        }
+    }
+    val colour = if (muted) YumeColors.textDim.copy(alpha = 0.5f) else YumeColors.accent
+    val dim = YumeColors.textDim.copy(alpha = 0.25f)
+    androidx.compose.foundation.Canvas(
+        Modifier
+            .width(CELL_W * frames)
+            .height(SOUND_H)
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(YumeColors.ink.copy(alpha = 0.05f))
+    ) {
+        val cell = size.width / frames.coerceAtLeast(1)
+        // The frame being shown.
+        drawRect(colour.copy(alpha = 0.15f), androidx.compose.ui.geometry.Offset(here * cell, 0f), androidx.compose.ui.geometry.Size(cell, size.height))
+        if (peaks == null || peaks.isEmpty() || fps <= 0) return@Canvas
+        val step = 2.dp.toPx()
+        val mid = size.height / 2f
+        var x = 0f
+        while (x < size.width) {
+            val ms = (x / cell) * 1000f / fps
+            val i = (ms / com.yume.app.data.AnimationAudio.PEAK_MS).toInt()
+            val j = (((x + step) / cell) * 1000f / fps / com.yume.app.data.AnimationAudio.PEAK_MS).toInt().coerceAtLeast(i + 1)
+            if (i >= peaks.size) {
+                drawLine(dim, androidx.compose.ui.geometry.Offset(x, mid), androidx.compose.ui.geometry.Offset(x + step, mid), 1.dp.toPx())
+            } else {
+                var p = 0f
+                for (k in i until minOf(j, peaks.size)) p = maxOf(p, peaks[k])
+                val hh = (p * (size.height / 2f - 1f)).coerceAtLeast(0.5f)
+                drawLine(colour, androidx.compose.ui.geometry.Offset(x, mid - hh), androidx.compose.ui.geometry.Offset(x, mid + hh), step * 0.6f)
+            }
+            x += step
+        }
+    }
+}
+
+/** A small icon button for a Material icon. */
+@Composable
+private fun SoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.material3.Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
     }
 }
 

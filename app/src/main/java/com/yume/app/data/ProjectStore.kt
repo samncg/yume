@@ -416,6 +416,13 @@ class ProjectStore(private val context: Context) {
     fun openOutput(uri: Uri): java.io.OutputStream? = context.contentResolver.openOutputStream(uri)
     fun openInput(uri: Uri): java.io.InputStream? = context.contentResolver.openInputStream(uri)
 
+    /** The name a picked file goes by (for showing), or null. */
+    fun displayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
     /**
      * Packs a project folder as a `.yume` file ([YumeFile]). The folder must
      * be saved and not changing: closed, or written by the editor's save that

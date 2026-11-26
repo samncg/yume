@@ -80,6 +80,10 @@ data class EditorUiState(
     val rangeEnd: Int = -1,
     /** Frames have been copied and can be pasted. */
     val framesCopied: Int = 0,
+    /** The animation's sound file (in the document's folder), its name, and whether it is muted. */
+    val audioFile: String? = null,
+    val audioName: String? = null,
+    val audioMuted: Boolean = false,
     val fisheyePoints: Int = 4,
     /** Pattern mode: 0 off, 1 tile, 2 brick, 3 half drop. */
     val patternMode: Int = 0,
