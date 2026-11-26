@@ -70,14 +70,36 @@ glass, and every gesture, button and default can be changed in Settings.
   a row of cels across the frames, so a character and its background can
   move separately. Drawing on an empty frame starts a new cel; cels can be
   copied, reused, held for longer or blanked, and frames inserted or deleted.
-- Onion skins (earlier frames red, later ones green) and smooth playback at
-  4 to 30 frames per second.
-- Export as an animated GIF, an MP4 video, an animated WebP or a zip of PNG
-  frames.
+- Drag along the frame numbers to scrub, or drag the frame counter to flip
+  through the drawings. Long-press and drag a cel to retime it, or a blank to
+  make a hold longer or shorter. Select a run of frames to copy, paste,
+  duplicate, delete or play on its own. Folders can be hidden or locked from
+  the timeline.
+- Playback that loops, ping-pongs or plays once, at 4 to 30 frames per second.
+- Onion skins up to five frames either way, in three colour pairs or the
+  drawings' own colours, for one folder or all of them.
+- A **sound track**: add any audio file, see its waveform under the frames,
+  hear it with playback and a snippet as you step through frames (for lip
+  sync).
+- Export as an animated GIF, an MP4 video (with the sound), an animated WebP,
+  an animated PNG, a sprite sheet or a zip of PNG frames, all of it or only
+  the play range.
+
+### 3D
+- **Posable figures** and simple shapes (cubes, spheres, cylinders, cones) to
+  draw from, over the canvas: pick a pose (stand, walk, run, sit, jump, reach,
+  kneel, think) or bend any joint by dragging it, turn around the scene with
+  a finger, and move the light. Shadows fall on the ground.
+- A **perspective grid** on the ground and the horizon line, turning with the
+  camera so they always match the scene's vanishing points.
+- Place the scene on a layer when you want it in the picture.
+- **Tilt a layer in 3D** with the transform tool: turn it like a card with a
+  finger, or set the tip, turn, spin and perspective exactly.
 
 ### Tools
 - Selection (freehand, rectangle, oval, automatic) with copy, cut, paste and
-  copy all layers; transform with free, distort (perspective) and warp modes;
+  copy all layers; transform with free, distort (perspective), warp and 3D
+  modes;
   a paint bucket that closes gaps in line art, follows a reference layer and
   sets its threshold as you drag; a clone tool that paints with pixels
   copied from another spot; gradient, liquify and text; a colour picker
