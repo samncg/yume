@@ -561,6 +561,31 @@ class DrawingEngine(val width: Int, val height: Int) {
         val used = layers.mapTo(HashSet()) { it.groupId }
         groups.removeAll { it.id !in used }
         if (groups.none { it.id == activeGroupId }) activeGroupId = 0L
+        tidyAnimation()
+    }
+
+    /**
+     * Keeps the timeline true to the layers after any change to them: a key
+     * whose cel was deleted, merged away or moved out of its folder becomes a
+     * blank, and every layer is shown or hidden for the current frame again
+     * (a layer taken out of a folder must not stay hidden).
+     */
+    fun tidyAnimation(): Boolean {
+        var changed = false
+        for (g in groups) {
+            if (!g.animated) continue
+            val members = layers.filter { it.groupId == g.id }.mapTo(HashSet()) { it.id }
+            if (g.keys.none { it.celId != 0L && it.celId !in members }) continue
+            val out = ArrayList<CelKey>()
+            for (k in g.keys.map { if (it.celId != 0L && it.celId !in members) CelKey(it.frame, 0L) else it }.sortedBy { it.frame }) {
+                // No key repeating the one before (a blank after a blank).
+                if (k.celId == (out.lastOrNull()?.celId ?: 0L)) continue
+                out.add(k)
+            }
+            g.keys = out
+            changed = true
+        }
+        return applyFrame() || changed
     }
 
     fun deleteLayer(id: Long): Boolean {

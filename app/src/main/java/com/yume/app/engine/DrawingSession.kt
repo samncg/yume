@@ -1093,7 +1093,10 @@ class DrawingSession(
                     tryGuideDrag(doc[0], doc[1]) -> Unit
                     tool == Tool.Selection -> beginSelectionOrMove(doc[0], doc[1])
                     tool == Tool.Transform && transform?.mode == TransformMode.Tilt3D -> beginTilt(event.x, event.y)
-                    tool == Tool.Transform -> beginTransformDrag(doc[0], doc[1])
+                    tool == Tool.Transform -> {
+                        if (transform == null) startTransform(explain = true)
+                        beginTransformDrag(doc[0], doc[1])
+                    }
                     // Fill and text act when the touch lifts: a touch that
                     // turns into a two-finger pan never fills or places text.
                     tool == Tool.Fill || tool == Tool.Text -> {
@@ -2601,11 +2604,22 @@ class DrawingSession(
     fun transformHandles(): FloatArray? = transform?.handles()
     fun transformOutlines(): List<FloatArray>? = transform?.outlines()
 
-    private fun startTransform() {
-        val layer = engine.activeLayer ?: return
-        if (!editable(layer)) return
+    private fun startTransform(explain: Boolean = false) {
         if (transform != null) return
+        val layer = engine.activeLayer ?: return
+        if (!editable(layer)) {
+            if (explain) onMessage?.invoke(
+                when {
+                    layer.locked -> "This layer is locked."
+                    !layer.visible -> "This layer is hidden: show it to transform it."
+                    else -> "This layer's folder is hidden or locked."
+                }
+            )
+            return
+        }
         if (blockedByPreview()) return
+        // 3D is for the transform it was chosen in; a new one starts flat.
+        if (transformMode == TransformMode.Tilt3D) transformMode = TransformMode.Free
         transform = TransformSession(engine, layer, engine.selection).also {
             it.mode = transformMode
             if (transformMode == TransformMode.Tilt3D) it.begin3D()
@@ -2756,7 +2770,11 @@ class DrawingSession(
     }
 
     fun chooseTool(newTool: Tool) {
-        if (newTool == tool) return
+        if (newTool == tool) {
+            // Transform again after one was applied or cancelled (or refused).
+            if (newTool == Tool.Transform) post { if (transform == null) startTransform(explain = true) }
+            return
+        }
         // Leaving the transform tool commits what the user arranged.
         if (tool == Tool.Transform && transform != null) {
             post { commitTransformInternal() }
@@ -2786,7 +2804,7 @@ class DrawingSession(
             }
         }
         if (newTool == Tool.Transform) {
-            post { startTransform() }
+            post { startTransform(explain = true) }
         }
         requestState()
     }
@@ -3388,6 +3406,8 @@ class DrawingSession(
     // ------------------------------------------------------------- layers
 
     private fun pushStructural(before: DocumentState, label: String, kind: EditKind) {
+        // Layers moved, deleted or merged: the timeline follows them.
+        engine.tidyAnimation()
         val after = engine.snapshotState()
         history.push(LayersAction(before, after, label, kind))
         engine.markDirtyAll()
@@ -4258,7 +4278,12 @@ class DrawingSession(
     private fun celForPainting() {
         val layer = engine.activeLayer ?: return
         if (!layer.offFrame) return
-        val g = engine.groupById(layer.groupId)?.takeIf { it.animated } ?: return
+        val g = engine.groupById(layer.groupId)?.takeIf { it.animated }
+        if (g == null) {
+            // Not (or no longer) in an animation folder: always shown.
+            engine.tidyAnimation()
+            return
+        }
         if (g.locked || !g.visible) return
         val shown = engine.exposedCel(g)
         if (shown != 0L && engine.layerById(shown) != null) {

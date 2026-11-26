@@ -227,6 +227,8 @@ object YumeHarness {
                     out.append(scoreAnim(app))
                 } else if (only == "scene3d") {
                     out.append(scoreScene3D())
+                } else if (only == "regress") {
+                    out.append(scoreRegressions())
                 } else if (only == "folders") {
                     out.append(scoreFolders(app))
                 } else if (only == "guides") {
@@ -9328,6 +9330,111 @@ object YumeHarness {
         } catch (t: Throwable) {
             out.append("scene3d: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
             Log.e(TAG, "scene3d", t)
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /** Bugs reported on the tablet, kept fixed: layers deleted under the timeline, the transform tool. */
+    private fun scoreRegressions(): String {
+        val out = StringBuilder()
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        try {
+            val w = 300
+            val h = 200
+            val e = DrawingEngine(w, h)
+            e.backgroundColor = BG
+            val bg = e.newLayer("BG")
+            val s = DrawingSession("reg", "R", e, History())
+            identityView(s, w, h)
+            s.presets = com.yume.app.engine.BrushLibrary.defaults
+            s.assist = 0f
+            s.quickShapeEnabled = false
+            val pen = s.presets.first { it.id == "technical-pen" }
+            pick(s, pen, pen.category)
+            s.setBrushSize(12f)
+            s.runCommands()
+            val messages = ArrayList<String>()
+            s.onMessage = { messages.add(it) }
+            fun dot(x: Float, y: Float) {
+                s.pushInput(InputEvent.Down(0, x, y, 1f, 0f, false, false))
+                s.pushInput(InputEvent.Move(0, floatArrayOf(x + 4f), floatArrayOf(y), floatArrayOf(1f), 0f))
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands()
+            }
+            fun inked(x: Int, y: Int): Boolean { e.compositeAll(); return ((e.compositePixel(x, y) shr 16) and 255) < 128 }
+            // A folder with a cel on frame 1 and on frame 3.
+            s.newAnimationFolder(); s.runCommands()
+            val g = e.groups.first { it.animated }
+            dot(50f, 50f)
+            s.setFrame(2); s.runCommands()
+            dot(150f, 150f)
+            val c2 = g.keys.first { it.frame == 2 }.celId
+            // The cel on frame 3 deleted from the layers panel.
+            s.selectLayer(c2); s.runCommands()
+            s.deleteLayer(); s.runCommands()
+            val noDangling = g.keys.none { it.celId == c2 } && e.layerById(c2) == null
+            s.publishIfNeeded()
+            val tracksOk = s.uiState.value.tracks.firstOrNull()?.keys?.none { it.celId == c2 } == true
+            // Drawing there again starts a new cel that shows.
+            s.setFrame(2); s.runCommands()
+            s.focusTrack(g.id, 2); s.runCommands()
+            dot(150f, 100f)
+            val redrawn = inked(152, 100) && g.keys.any { it.frame == 2 && it.celId != 0L && it.celId != c2 }
+            out.append("regress cel deleted: no key left pointing at it ${pass(noDangling && tracksOk)}, drawing there again shows ${pass(redrawn)}\n")
+            // A cel dragged out of its folder is shown on every frame and takes paint.
+            val c1 = g.keys.first { it.frame == 0 }.celId
+            s.setFrame(2); s.runCommands()
+            s.moveLayerTo(c1, e.layers.size, 0L); s.runCommands()
+            val moved = e.layerById(c1)
+            val outShown = moved != null && moved.groupId == 0L && !moved.offFrame && inked(52, 50) && g.keys.none { it.celId == c1 }
+            out.append("regress cel moved out of its folder: shown on every frame ${pass(outShown)}\n")
+            // The whole folder deleted, then drawing on what is left.
+            s.selectGroup(g.id); s.runCommands()
+            s.deleteLayer(); s.runCommands()
+            s.selectLayer(bg.id); s.runCommands()
+            dot(220f, 60f)
+            s.publishIfNeeded()
+            val afterGroup = e.groups.none { it.animated } && s.uiState.value.tracks.isEmpty() && inked(222, 60) && e.layers.none { it.offFrame }
+            s.undo(); s.runCommands(); s.undo(); s.runCommands()
+            s.publishIfNeeded()
+            val back = e.groups.any { it.animated } && s.uiState.value.tracks.size == 1
+            out.append("regress folder deleted: drawing afterwards ${pass(afterGroup)}, undo brings it back ${pass(back)}\n")
+            // The transform tool: again after applying, and a reason when it can't.
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val first = s.uiState.value.transforming
+            s.commitTransform(); s.runCommands(); s.publishIfNeeded()
+            val ended = !s.uiState.value.transforming
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val again = s.uiState.value.transforming
+            s.cancelTransform(); s.runCommands()
+            // A touch on the canvas starts it too.
+            s.pushInput(InputEvent.Down(0, 100f, 100f, 1f, 0f, false, false))
+            s.pushInput(InputEvent.Up(0))
+            s.runInput(); s.runCommands(); s.publishIfNeeded()
+            val touched = s.uiState.value.transforming
+            s.cancelTransform(); s.runCommands()
+            e.activeLayer!!.visible = false
+            messages.clear()
+            s.chooseTool(Tool.Brush); s.runCommands()
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val explained = !s.uiState.value.transforming && messages.any { it.contains("hidden") }
+            e.activeLayer!!.visible = true
+            // A transform left in 3D mode: the next one starts flat.
+            s.chooseTool(Tool.Transform); s.runCommands()
+            s.chooseTransformMode(com.yume.app.engine.TransformMode.Tilt3D); s.runCommands()
+            s.commitTransform(); s.runCommands()
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val flat = s.uiState.value.transformMode == com.yume.app.engine.TransformMode.Free
+            s.cancelTransform(); s.runCommands()
+            out.append("regress transform: starts ${pass(first)}, ends ${pass(ended)}, starts again from its button ${pass(again)}, " +
+                "and from a touch ${pass(touched)}, says why when it can't ${pass(explained)}, a new one starts in Free ${pass(flat)}\n")
+        } catch (t: Throwable) {
+            out.append("regress: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
+            Log.e(TAG, "regress", t)
         } finally {
             TileStoreConfig.useSparseLayers = oldS
         }
