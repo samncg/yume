@@ -152,14 +152,18 @@ fun TimelineBar(
     val soundNow = rememberUpdatedState(sound)
     LaunchedEffect(state.playing) {
         playFrame = -1
-        while (state.playing) {
-            playFrame = session.playbackIndex()
-            val st = stateNow0.value
-            soundNow.value?.follow(playFrame, st.fps, playFrame >= 0, st.audioMuted, st.playMode == 1)
-            kotlinx.coroutines.delay(30)
+        try {
+            while (state.playing) {
+                playFrame = session.playbackIndex()
+                val st = stateNow0.value
+                soundNow.value?.follow(playFrame, st.fps, playFrame >= 0, st.audioMuted, st.playMode == 1)
+                kotlinx.coroutines.delay(30)
+            }
+        } finally {
+            // Stopped, or the timeline closed while playing: the sound stops too.
+            playFrame = -1
+            soundNow.value?.follow(0, state.fps, playing = false, muted = true, pingPong = false)
         }
-        playFrame = -1
-        soundNow.value?.follow(0, state.fps, playing = false, muted = true, pingPong = false)
     }
     // Stepping through frames plays the bit of sound under each (lip sync).
     var firstFrame by remember { mutableStateOf(true) }
