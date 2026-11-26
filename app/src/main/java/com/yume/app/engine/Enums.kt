@@ -7,7 +7,7 @@ import android.graphics.BlendMode
 enum class Tool { Brush, Eraser, Smudge, Selection, Transform, Fill, Gradient, Shape, Liquify, Text, Clone, Picker }
 
 /** What the transform tool's handles do: move/pinch only, corners, or a bending grid. */
-enum class TransformMode(val label: String) { Free("Free"), Distort("Distort"), Warp("Warp") }
+enum class TransformMode(val label: String) { Free("Free"), Distort("Distort"), Warp("Warp"), Tilt3D("3D") }
 
 /** Shape used when dragging out a selection. */
 enum class SelectionShape(val label: String) {

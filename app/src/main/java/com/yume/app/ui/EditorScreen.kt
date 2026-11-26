@@ -70,6 +70,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.ViewInAr
 import kotlin.math.sin
 
 private const val TOP_BAR_HEIGHT = 54
@@ -123,6 +126,8 @@ fun EditorScreen(
     }
     // Guide handles are draggable only while the Guides panel is open.
     LaunchedEffect(panel == PanelId.Guides) { session.setGuideEditing(panel == PanelId.Guides) }
+    // The 3D panel takes one-finger touches for the scene while it is open.
+    LaunchedEffect(panel == PanelId.Scene3D) { session.setSceneEditing(panel == PanelId.Scene3D) }
     // Squeeze menu position (window px), or null when closed.
     var penMenuAt by remember { mutableStateOf<Offset?>(null) }
 
@@ -406,6 +411,7 @@ fun EditorScreen(
                                         timelineOpen = true
                                         panel = null
                                     },
+                                    onScene3D = { showPanel(PanelId.Scene3D) },
                                     onPickTool = { t ->
                                         // Like the toolbar: a hidden tool is chosen with
                                         // one tap, and a second tap opens its settings.
@@ -746,6 +752,8 @@ fun EditorScreen(
         if (state.transforming) {
             TransformBar(
                 mode = state.transformMode,
+                tilt = state.transformTilt,
+                onTilt = { a, b, c, d -> session.setTransform3D(a, b, c, d) },
                 onMode = { session.chooseTransformMode(it) },
                 onCommit = { session.commitTransform() },
                 onCancel = { session.cancelTransform() },
@@ -753,8 +761,14 @@ fun EditorScreen(
                 onFlipV = { session.flipTransform(false) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 26.dp)
+                    .then(
+                        // Above the timeline when it is open, so neither covers the other.
+                        if (timelineOpen && state.chromeVisible && state.tracks.isNotEmpty() && timelineTop > 0f) {
+                            Modifier.padding(bottom = with(LocalDensity.current) { timelineTop.toDp() } + 10.dp)
+                        } else {
+                            Modifier.navigationBarsPadding().padding(bottom = 26.dp)
+                        }
+                    )
             )
         }
 
@@ -796,6 +810,7 @@ private fun PanelHost(
     onExportDialog: () -> Unit = {},
     overflowTools: List<Tool> = emptyList(),
     onTimeline: () -> Unit = {},
+    onScene3D: () -> Unit = {},
     onPickTool: (Tool) -> Unit = {}
 ) = androidx.compose.runtime.CompositionLocalProvider(LocalPanelOpened provides true) {
     when (panel) {
@@ -825,6 +840,7 @@ private fun PanelHost(
             onExport = onExportDialog,
             onSave = { controller.save() },
             onTimeline = onTimeline,
+            onScene3D = onScene3D,
             onCanvasCopy = { w, h, scale, center ->
                 controller.canvasCopy(w, h, scale, center) { id ->
                     if (id != null) onOpenProject(id)
@@ -832,6 +848,7 @@ private fun PanelHost(
             }
         )
         PanelId.History -> HistoryPanel(state, session, onClose)
+        PanelId.Scene3D -> Scene3DPanel(state, session, onClose)
         null -> Unit
     }
 }
@@ -1189,15 +1206,45 @@ private const val COLOR_DROP_HOLD_MS = 380L
 @Composable
 private fun TransformBar(
     mode: com.yume.app.engine.TransformMode,
+    tilt: FloatArray,
+    onTilt: (Float, Float, Float, Float) -> Unit,
     onMode: (com.yume.app.engine.TransformMode) -> Unit,
     onCommit: () -> Unit,
     onCancel: () -> Unit,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
     modifier: Modifier = Modifier
-) {
+) = Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    // 3D: exact angles above the bar.
+    androidx.compose.animation.AnimatedVisibility(
+        visible = mode == com.yume.app.engine.TransformMode.Tilt3D,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically()
+    ) {
+        Row(
+            Modifier
+                .padding(bottom = 8.dp)
+                .widthIn(max = 640.dp)
+                .glass(corner = 22f, weight = GlassWeight.Heavy)
+                .blockCanvasTouches()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+          Column(Modifier.weight(1f)) {
+            YumeSlider(tilt[0], { onTilt(it, tilt[1], tilt[2], tilt[3]) }, label = "Tip back / forwards", valueLabel = "${tilt[0].roundToInt()}°", min = -85f, max = 85f, resetTo = 0f,
+                icon = androidx.compose.material.icons.Icons.Rounded.SwapVert)
+            YumeSlider(tilt[1], { onTilt(tilt[0], it, tilt[2], tilt[3]) }, label = "Turn left / right", valueLabel = "${tilt[1].roundToInt()}°", min = -85f, max = 85f, resetTo = 0f,
+                icon = androidx.compose.material.icons.Icons.Rounded.SwapHoriz)
+          }
+          Column(Modifier.weight(1f)) {
+            YumeSlider(tilt[2], { onTilt(tilt[0], tilt[1], it, tilt[3]) }, label = "Spin", valueLabel = "${tilt[2].roundToInt()}°", min = -180f, max = 180f, resetTo = 0f)
+            YumeSlider(tilt[3], { onTilt(tilt[0], tilt[1], tilt[2], it) }, label = "Perspective", valueLabel = "${(tilt[3] * 100).roundToInt()}%", min = 0f, max = 1f, resetTo = 0.6f,
+                icon = androidx.compose.material.icons.Icons.Rounded.ViewInAr)
+          }
+        }
+    }
     Row(
-        modifier
+        Modifier
             .glass(corner = 26f, weight = GlassWeight.Heavy)
             .blockCanvasTouches()
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1213,13 +1260,14 @@ private fun TransformBar(
                 options = com.yume.app.engine.TransformMode.entries.map { it.label },
                 selectedIndex = mode.ordinal,
                 onSelect = { onMode(com.yume.app.engine.TransformMode.entries[it]) },
-                modifier = Modifier.width(230.dp)
+                modifier = Modifier.width(300.dp)
             )
             Text(
                 text = when (mode) {
                     com.yume.app.engine.TransformMode.Free -> "Drag to move · pinch to scale & rotate"
                     com.yume.app.engine.TransformMode.Distort -> "Drag a corner · drag inside to move"
                     com.yume.app.engine.TransformMode.Warp -> "Drag the points to bend · inside to move"
+                    com.yume.app.engine.TransformMode.Tilt3D -> "Drag to turn it in 3D · pinch to scale"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = YumeColors.textDim,

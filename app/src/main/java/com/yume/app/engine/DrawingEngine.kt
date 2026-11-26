@@ -121,6 +121,7 @@ class DrawingEngine(val width: Int, val height: Int) {
         put("mirror", symmetryMirror)
         put("strokes", strokeCount)
         put("timeMs", activeMs)
+        if (scene3d != Scene3D()) put("scene3d", scene3d.toJson())
         if (frameCount > 1 || isAnimated) put("anim", org.json.JSONObject().apply {
             put("frames", frameCount)
             put("fps", fps)
@@ -172,6 +173,7 @@ class DrawingEngine(val width: Int, val height: Int) {
                 audioMuted = s.optBoolean("muted", false)
             }
         }
+        Scene3D.fromJson(o.optJSONObject("scene3d"))?.let { scene3d = it }
         symmetryMirror = o.optBoolean("mirror", false)
         strokeCount = o.optLong("strokes", 0L).coerceAtLeast(0L)
         activeMs = o.optLong("timeMs", 0L).coerceAtLeast(0L)
@@ -2365,6 +2367,9 @@ class DrawingEngine(val width: Int, val height: Int) {
     /** The frames playback (and, when asked, export) covers; -1: the whole animation. */
     @Volatile var rangeStart: Int = -1
     @Volatile var rangeEnd: Int = -1
+
+    /** The 3D reference scene drawn over the canvas (figures, shapes, a perspective grid). */
+    @Volatile var scene3d: Scene3D = Scene3D()
 
     /** The animation's sound: a file in the document's folder, its name as shown, and whether it is muted. */
     @Volatile var audioFile: String? = null

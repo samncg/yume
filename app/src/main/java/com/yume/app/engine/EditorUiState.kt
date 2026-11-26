@@ -50,6 +50,8 @@ data class EditorUiState(
     val canPaste: Boolean = false,
     val transforming: Boolean = false,
     val transformMode: TransformMode = TransformMode.Free,
+    /** The 3D tilt of the content being transformed: tip, turn, spin (degrees) and depth (0..1). */
+    val transformTilt: FloatArray = floatArrayOf(0f, 0f, 0f, 0.6f),
     val symmetryX: Boolean = false,
     val symmetryY: Boolean = false,
     val symmetryXPos: Float = 0.5f,
@@ -80,6 +82,11 @@ data class EditorUiState(
     val rangeEnd: Int = -1,
     /** Frames have been copied and can be pasted. */
     val framesCopied: Int = 0,
+    /** The 3D scene, the object (and body part) selected in it, and whether touches pose (else move). */
+    val scene3d: Scene3D = Scene3D(),
+    val sceneSelected: Int = -1,
+    val sceneJoint: Int = -1,
+    val scenePoseMode: Boolean = false,
     /** The animation's sound file (in the document's folder), its name, and whether it is muted. */
     val audioFile: String? = null,
     val audioName: String? = null,

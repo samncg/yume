@@ -97,6 +97,10 @@ private const val ONION_MAX_PX = 1600f
 
 /** Playback frames: all of them fit in about this much memory, each between these sizes. */
 private const val PLAY_BUDGET_BYTES = 300L * 1024 * 1024
+/** The 3D overlay's long edge, while still and while dragging; and when placed on a layer. */
+const val SCENE_PX = 1400
+const val SCENE_DRAG_PX = 640
+const val SCENE_LAYER_PX = 4096
 private const val PLAY_MIN_PX = 320
 private const val PLAY_MAX_PX = 1600
 
@@ -1083,9 +1087,12 @@ class DrawingSession(
                     inserting -> insertDown(event.x, event.y, doc[0], doc[1])
                     // Background removal: marks to keep or remove.
                     cuttingOut -> cutOutDown(doc[0], doc[1])
+                    // The 3D panel is open: one finger orbits, moves or poses.
+                    sceneEditing && engine.scene3d.visible -> sceneDown(doc[0], doc[1], event.x, event.y)
                     tryHandleDrag(doc[0], doc[1]) -> Unit
                     tryGuideDrag(doc[0], doc[1]) -> Unit
                     tool == Tool.Selection -> beginSelectionOrMove(doc[0], doc[1])
+                    tool == Tool.Transform && transform?.mode == TransformMode.Tilt3D -> beginTilt(event.x, event.y)
                     tool == Tool.Transform -> beginTransformDrag(doc[0], doc[1])
                     // Fill and text act when the touch lifts: a touch that
                     // turns into a two-finger pan never fills or places text.
@@ -1117,6 +1124,10 @@ class DrawingSession(
                         }
                         cutOutStroke != null -> {
                             cutOutMove(doc[0], doc[1])
+                            changed = true
+                        }
+                        sceneDrag != 0 -> {
+                            sceneMove(doc[0], doc[1], event.xs[i], event.ys[i])
                             changed = true
                         }
                         framesDrag != 0 -> {
@@ -1185,6 +1196,10 @@ class DrawingSession(
                             gradientGuide = floatArrayOf(g[0], g[1], doc[0], doc[1])
                             changed = true
                         }
+                        tilting3D -> {
+                            moveTilt(event.xs[i], event.ys[i])
+                            changed = true
+                        }
                         draggingTransformHandle >= 0 -> {
                             transform?.moveHandle(draggingTransformHandle, doc[0], doc[1])
                             changed = true
@@ -1248,6 +1263,7 @@ class DrawingSession(
                     centerDragging -> centerDragging = false
                     editDrag != 0 -> editDrag = 0
                     framesDrag != 0 -> framesUp()
+                    sceneDrag != 0 -> sceneUp()
                     cutOutStroke != null -> cutOutUp()
                     draggingHandle != NO_HANDLE -> {
                         draggingHandle = NO_HANDLE
@@ -1265,6 +1281,7 @@ class DrawingSession(
                     selecting -> endSelection()
                     draggingTransformHandle >= 0 -> draggingTransformHandle = -1
                     draggingTransform -> draggingTransform = false
+                    tilting3D -> tilting3D = false
                 }
                 requestState()
                 true
@@ -1383,6 +1400,11 @@ class DrawingSession(
                     updateEditPreview()
                 }
                 cutOutCancelStroke()
+                if (sceneDrag != 0) {
+                    sceneDrag = 0
+                    sceneBefore?.let { engine.scene3d = it }
+                    sceneBefore = null
+                }
                 framesDrag = 0
                 framesGhost = null
                 if (painter.isActive) {
@@ -1430,9 +1452,11 @@ class DrawingSession(
                     movingSelection = false
                     selectionMoveBase = null
                 }
-                if (draggingTransform || draggingTransformHandle >= 0) {
+                if (draggingTransform || draggingTransformHandle >= 0 || tilting3D) {
                     transformDragStart?.let { transform?.restoreState(it) }
+                    requestState()
                 }
+                tilting3D = false
                 draggingTransformHandle = -1
                 transformDragStart = null
                 if (draggingHandle != NO_HANDLE) {
@@ -2533,9 +2557,44 @@ class DrawingSession(
     }
 
     fun chooseTransformMode(mode: TransformMode) = post {
+        val t = transform
+        if (mode == TransformMode.Tilt3D && t != null && t.mode != TransformMode.Tilt3D && !t.begin3D()) {
+            onMessage?.invoke("A warped picture can't be tilted in 3D. Tilt it first, then warp.")
+            return@post
+        }
         transformMode = mode
-        transform?.mode = mode
+        t?.mode = mode
         requestState()
+    }
+
+    /** The content being transformed, turned in 3D (see [TransformSession.set3D]). */
+    fun setTransform3D(tilt: Float, turn: Float, spin: Float, depth: Float) = post {
+        val t = transform ?: return@post
+        if (t.mode != TransformMode.Tilt3D) return@post
+        t.set3D(tilt, turn, spin, depth)
+        requestState()
+    }
+
+    /** A one-finger drag in 3D mode: sideways turns the content, up and down tips it. */
+    private var tilting3D = false
+    private var tiltLastX = 0f
+    private var tiltLastY = 0f
+
+    private fun beginTilt(sx: Float, sy: Float) {
+        val t = transform ?: return
+        transformDragStart = t.state()
+        tilting3D = true
+        tiltLastX = sx
+        tiltLastY = sy
+    }
+
+    private fun moveTilt(sx: Float, sy: Float) {
+        val t = transform ?: return
+        val dx = sx - tiltLastX
+        val dy = sy - tiltLastY
+        tiltLastX = sx
+        tiltLastY = sy
+        t.set3D(t.tilt - dy * 0.3f, t.turn + dx * 0.3f, t.spin, t.depth)
     }
 
     /** Distort corners / warp points, and the outline, for the renderer (document px). */
@@ -2547,7 +2606,10 @@ class DrawingSession(
         if (!editable(layer)) return
         if (transform != null) return
         if (blockedByPreview()) return
-        transform = TransformSession(engine, layer, engine.selection).also { it.mode = transformMode }
+        transform = TransformSession(engine, layer, engine.selection).also {
+            it.mode = transformMode
+            if (transformMode == TransformMode.Tilt3D) it.begin3D()
+        }
         engine.markDirtyAll()
         requestState()
     }
@@ -4397,6 +4459,254 @@ class DrawingSession(
             engine.currentFrame = engine.currentFrame.coerceIn(0, c - 1)
             true
         }
+    }
+
+    // ------------------------------------------------------------- 3D scene
+
+    /** The 3D panel is open: one-finger touches act on the scene. */
+    @Volatile var sceneEditing = false
+        private set
+    @Volatile private var sceneSelected = -1
+    @Volatile private var sceneJoint = -1
+    @Volatile private var scenePoseMode = false
+    /** 0 none, 1 orbiting the camera, 2 moving an object, 3 posing a body part. */
+    private var sceneDrag = 0
+    private var sceneLastX = 0f
+    private var sceneLastY = 0f
+    private var sceneDownX = 0f
+    private var sceneDownY = 0f
+    private var sceneMoved = false
+    private var sceneGrabX = 0f
+    private var sceneGrabZ = 0f
+    /** The scene as it was when a drag began (a two-finger gesture puts it back). */
+    private var sceneBefore: Scene3D? = null
+    /** The last overlay rendered, with what each pixel shows (for picking). */
+    @Volatile private var sceneRender: Scene3DRenderer.Result? = null
+    @Volatile private var sceneRenderKey: Any? = null
+    /** A drag is under way: the overlay renders smaller, to keep up. */
+    @Volatile private var sceneLowRes = false
+    @Volatile var sceneAccent: Int = 0xFF6FA8E8.toInt()
+    /** The overlay's working buffers (render thread only). */
+    private val sceneBuffers = Scene3DRenderer.Buffers()
+
+    fun setSceneEditing(on: Boolean) = post {
+        sceneEditing = on
+        if (!on) { sceneSelected = -1; sceneJoint = -1 }
+        requestState()
+    }
+
+    /** Touches pose the figure's body parts ([on]) or move whole objects. */
+    fun setScenePoseMode(on: Boolean) = post {
+        scenePoseMode = on
+        if (!on) sceneJoint = -1
+        requestState()
+    }
+
+    private fun setSceneInternal(s: Scene3D) {
+        engine.scene3d = s
+        touchProperties()
+        requestState()
+    }
+
+    /** Any change to the scene (camera, light, grid, look). */
+    fun updateScene(change: (Scene3D) -> Scene3D) = post { setSceneInternal(change(engine.scene3d)) }
+
+    /** Changes object [index]. */
+    fun updateSceneObject(index: Int, change: (Object3D) -> Object3D) = post {
+        val s = engine.scene3d
+        if (index !in s.objects.indices) return@post
+        setSceneInternal(s.copy(objects = s.objects.toMutableList().also { it[index] = change(it[index]) }))
+    }
+
+    /** A new object, standing beside the others, selected. */
+    fun addSceneObject(shape: Shape3D) = post {
+        val s = engine.scene3d
+        if (s.objects.size >= Scene3D.MAX_OBJECTS) {
+            onMessage?.invoke("A scene holds up to ${Scene3D.MAX_OBJECTS} objects.")
+            return@post
+        }
+        // Next to the camera's target, stepping sideways for each object already there.
+        val yaw = Math.toRadians(s.yaw.toDouble())
+        val step = 0.8f * s.objects.size
+        val side = if (s.objects.size % 2 == 0) 1f else -1f
+        val x = s.targetX + (kotlin.math.cos(yaw) * step * side * 0.5f).toFloat()
+        val z = s.targetZ - (kotlin.math.sin(yaw) * step * side * 0.5f).toFloat()
+        val o = Scene3D.create(shape, x, z).let { if (it.shape == Shape3D.Figure) it.copy(turn = s.yaw) else it.copy(turn = s.yaw) }
+        setSceneInternal(s.copy(objects = s.objects + o, visible = true))
+        sceneSelected = s.objects.size
+        sceneJoint = -1
+        requestState()
+    }
+
+    fun removeSceneObject(index: Int) = post {
+        val s = engine.scene3d
+        if (index !in s.objects.indices) return@post
+        sceneSelected = -1
+        sceneJoint = -1
+        setSceneInternal(s.copy(objects = s.objects.filterIndexed { i, _ -> i != index }))
+    }
+
+    fun duplicateSceneObject(index: Int) = post {
+        val s = engine.scene3d
+        val o = s.objects.getOrNull(index) ?: return@post
+        if (s.objects.size >= Scene3D.MAX_OBJECTS) return@post
+        val copy = o.copy(x = o.x + 0.6f, pose = o.pose?.copyOf())
+        setSceneInternal(s.copy(objects = s.objects + copy))
+        sceneSelected = s.objects.size
+        requestState()
+    }
+
+    fun selectSceneObject(index: Int, joint: Int = -1) = post {
+        sceneSelected = if (index in engine.scene3d.objects.indices) index else -1
+        sceneJoint = if (sceneSelected >= 0) joint else -1
+        requestState()
+    }
+
+    /** Points the camera back at the objects (or the origin), from the front and a little above. */
+    fun frameScene() = post {
+        val s = engine.scene3d
+        val objs = s.objects
+        val cx = if (objs.isEmpty()) 0f else objs.map { it.x }.average().toFloat()
+        val cz = if (objs.isEmpty()) 0f else objs.map { it.z }.average().toFloat()
+        val tall = objs.maxOfOrNull { it.y + it.sy } ?: 1.75f
+        val spread = objs.maxOfOrNull { kotlin.math.hypot(it.x - cx, it.z - cz) + maxOf(it.sx, it.sz) } ?: 1f
+        val size = maxOf(tall, spread * 2f, 1f)
+        setSceneInternal(s.copy(targetX = cx, targetY = tall / 2f, targetZ = cz, pitch = 12f, distance = (size * 1.6f / kotlin.math.tan(Math.toRadians(s.fov / 2.0)).toFloat() * 0.5f).coerceIn(1f, 60f)))
+    }
+
+    /**
+     * Render thread: the scene drawn for the canvas (the document's shape,
+     * smaller while a drag runs), or null when it is hidden. Rendered again
+     * only when the scene, the selection or the size changes.
+     */
+    fun scene3dOverlay(): Bitmap? {
+        val s = engine.scene3d
+        if (!s.visible) return null
+        val long = maxOf(engine.width, engine.height).coerceAtLeast(1)
+        val target = minOf(long, if (sceneLowRes) SCENE_DRAG_PX else SCENE_PX)
+        val w = (engine.width.toLong() * target / long).toInt().coerceAtLeast(1)
+        val h = (engine.height.toLong() * target / long).toInt().coerceAtLeast(1)
+        val sel = if (sceneEditing) sceneSelected else -1
+        val joint = if (sceneEditing && scenePoseMode) sceneJoint else -1
+        val key = listOf(s, w, h, sel, joint, sceneAccent)
+        val cached = sceneRender
+        if (cached != null && sceneRenderKey == key) return cached.bitmap
+        val r = runCatching {
+            Scene3DRenderer.render(s, w, h, sel, joint, sceneAccent, reuse = cached?.bitmap?.takeIf { it.width == w && it.height == h }, buffers = sceneBuffers)
+        }.getOrNull() ?: return cached?.bitmap
+        sceneRender = r
+        sceneRenderKey = key
+        return r.bitmap
+    }
+
+    /** What the overlay shows at document point (x, y): object index and joint (-1 each when nothing). */
+    private fun scenePick(x: Float, y: Float): Pair<Int, Int> {
+        val r = sceneRender ?: return -1 to -1
+        val px = (x / engine.width * r.width).toInt()
+        val py = (y / engine.height * r.height).toInt()
+        // A small reach, so thin limbs are easy to catch.
+        var best = 0
+        val reach = maxOf(1, r.width / 200)
+        loop@ for (d in 0..reach) for (dy in -d..d) for (dx in -d..d) {
+            val qx = px + dx; val qy = py + dy
+            if (qx !in 0 until r.width || qy !in 0 until r.height) continue
+            val id = r.ids[qy * r.width + qx]
+            if (id != 0) { best = id; break@loop }
+        }
+        if (best == 0) return -1 to -1
+        return ((best shr 8) - 1) to ((best and 255) - 1)
+    }
+
+    private fun sceneDown(x: Float, y: Float, sx: Float, sy: Float) {
+        val s = engine.scene3d
+        sceneBefore = s
+        sceneLastX = sx; sceneLastY = sy
+        sceneDownX = sx; sceneDownY = sy
+        sceneMoved = false
+        val (obj, joint) = scenePick(x, y)
+        val o = s.objects.getOrNull(obj)
+        when {
+            o == null -> sceneDrag = 1
+            scenePoseMode && o.shape == Shape3D.Figure && joint >= 0 -> {
+                sceneSelected = obj
+                sceneJoint = joint
+                sceneDrag = 3
+            }
+            else -> {
+                sceneSelected = obj
+                sceneJoint = -1
+                sceneDrag = 2
+                val g = Scene3DRenderer.groundAt(s, x / engine.width, y / engine.height, engine.width, engine.height, o.y)
+                sceneGrabX = (g?.get(0) ?: o.x) - o.x
+                sceneGrabZ = (g?.get(1) ?: o.z) - o.z
+            }
+        }
+        requestState()
+    }
+
+    private fun sceneMove(x: Float, y: Float, sx: Float, sy: Float) {
+        val dx = sx - sceneLastX
+        val dy = sy - sceneLastY
+        sceneLastX = sx; sceneLastY = sy
+        if (!sceneMoved && kotlin.math.hypot(sx - sceneDownX, sy - sceneDownY) < 8f) return
+        if (!sceneMoved) { sceneMoved = true; sceneLowRes = true }
+        val s = engine.scene3d
+        when (sceneDrag) {
+            1 -> engine.scene3d = s.copy(yaw = s.yaw - dx * 0.35f, pitch = (s.pitch + dy * 0.3f).coerceIn(-85f, 85f))
+            2 -> {
+                val o = s.objects.getOrNull(sceneSelected) ?: return
+                val g = Scene3DRenderer.groundAt(s, x / engine.width, y / engine.height, engine.width, engine.height, o.y) ?: return
+                val nx = g[0] - sceneGrabX
+                val nz = g[1] - sceneGrabZ
+                // Never further than the grid reaches.
+                if (kotlin.math.hypot(nx - s.targetX, nz - s.targetZ) > 60f) return
+                engine.scene3d = s.copy(objects = s.objects.toMutableList().also { it[sceneSelected] = o.copy(x = nx, z = nz) })
+            }
+            3 -> {
+                val o = s.objects.getOrNull(sceneSelected) ?: return
+                val pose = o.pose?.copyOf() ?: return
+                val j = sceneJoint.coerceIn(0, Joint.entries.size - 1)
+                // Seen from behind, sideways drags swing the other way.
+                val facing = kotlin.math.cos(Math.toRadians((s.yaw - o.turn).toDouble())) >= 0.0
+                pose[j * Joint.PER] = wrapDeg(pose[j * Joint.PER] - dy * 0.5f)
+                pose[j * Joint.PER + 2] = wrapDeg(pose[j * Joint.PER + 2] + dx * 0.5f * (if (facing) 1f else -1f))
+                engine.scene3d = s.copy(objects = s.objects.toMutableList().also { it[sceneSelected] = o.copy(pose = pose) })
+            }
+        }
+        requestState()
+    }
+
+    private fun wrapDeg(v: Float): Float {
+        var a = v % 360f
+        if (a > 180f) a -= 360f
+        if (a < -180f) a += 360f
+        return a
+    }
+
+    private fun sceneUp() {
+        // A tap on nothing clears the selection.
+        if (!sceneMoved && sceneDrag == 1) { sceneSelected = -1; sceneJoint = -1 }
+        sceneDrag = 0
+        sceneBefore = null
+        sceneLowRes = false
+        touchProperties()
+        requestState()
+    }
+
+    /**
+     * The scene's objects and their shadows (no grid or horizon) drawn at
+     * the canvas size onto a new layer, as one undo step.
+     */
+    fun placeSceneOnLayer() = post {
+        val s = engine.scene3d
+        if (s.objects.isEmpty()) return@post
+        val long = maxOf(engine.width, engine.height).coerceAtLeast(1)
+        val target = minOf(long, SCENE_LAYER_PX)
+        val w = (engine.width.toLong() * target / long).toInt().coerceAtLeast(1)
+        val h = (engine.height.toLong() * target / long).toInt().coerceAtLeast(1)
+        val r = runCatching { Scene3DRenderer.render(s.copy(grid = false, horizon = false), w, h) }.getOrNull() ?: return@post
+        addImageLayer(r.bitmap, "3D render")
+        onMessage?.invoke("The 3D scene is on a new layer.")
     }
 
     // ---- frame ranges: copy, paste, duplicate, delete
@@ -7136,6 +7446,7 @@ class DrawingSession(
             canPaste = !PixelClipboard.isEmpty,
             transforming = transform != null,
             transformMode = transformMode,
+            transformTilt = transform?.let { floatArrayOf(it.tilt, it.turn, it.spin, it.depth) } ?: floatArrayOf(0f, 0f, 0f, 0.6f),
             symmetryX = engine.symmetryX,
             symmetryY = engine.symmetryY,
             symmetryXPos = (engine.symmetryXPos / engine.width).coerceIn(0f, 1f),
@@ -7155,6 +7466,10 @@ class DrawingSession(
             rangeStart = if (engine.hasPlayRange) engine.rangeStart else -1,
             rangeEnd = if (engine.hasPlayRange) engine.rangeEnd else -1,
             framesCopied = frameClip?.length ?: 0,
+            scene3d = engine.scene3d,
+            sceneSelected = sceneSelected,
+            sceneJoint = sceneJoint,
+            scenePoseMode = scenePoseMode,
             audioFile = engine.audioFile,
             audioName = engine.audioName,
             audioMuted = engine.audioMuted,

@@ -75,6 +75,7 @@ class SurfaceRenderer(
      */
     private val repeatShade = Paint().apply { color = 0x1F000000 }
     private val docRect = Rect()
+    private val scenePaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
     private val playPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val repeatRect = Rect()
 
@@ -475,6 +476,11 @@ class SurfaceRenderer(
             if (played == null) session.onionOverlay()?.let { onion ->
                 docRect.set(0, 0, engine.width, engine.height)
                 canvas.drawBitmap(onion, null, docRect, playPaint)
+            }
+            session.scene3dOverlay()?.let { scene ->
+                docRect.set(0, 0, engine.width, engine.height)
+                scenePaint.alpha = (engine.scene3d.opacity * 255f).toInt().coerceIn(0, 255)
+                canvas.drawBitmap(scene, null, docRect, scenePaint)
             }
 
             canvas.restore()

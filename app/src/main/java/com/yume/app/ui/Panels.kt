@@ -161,7 +161,7 @@ import com.yume.app.engine.Tool
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class PanelId { Layers, Brush, Color, Adjust, Selection, Actions, History, Fill, Gradient, Shape, Liquify, Guides, Clone, MoreTools }
+enum class PanelId { Layers, Brush, Color, Adjust, Selection, Actions, History, Fill, Gradient, Shape, Liquify, Guides, Clone, MoreTools, Scene3D }
 
 internal const val PANEL_WIDTH = 372
 
@@ -3008,7 +3008,8 @@ fun ActionsPanel(
     onSave: () -> Unit,
     onCanvasCopy: (width: Int, height: Int, scale: Boolean, center: Boolean) -> Unit = { _, _, _, _ -> },
     onSettings: () -> Unit = {},
-    onTimeline: () -> Unit = {}
+    onTimeline: () -> Unit = {},
+    onScene3D: () -> Unit = {}
 ) {
     var sizeDialog by remember { mutableStateOf(false) }
     var sizeScale by remember { mutableStateOf(true) }
@@ -3063,6 +3064,10 @@ fun ActionsPanel(
             MenuRow(Glyph.Droplet, "Fill layer with colour") { session.fillLayer(state.color) }
         }
         PanelSection("Drawing", Icons.Rounded.Brush) {
+            MenuRow(
+                Glyph.Sparkle, "3D figures and shapes",
+                trailing = if (state.scene3d.objects.isEmpty()) null else "${state.scene3d.objects.size} in scene"
+            ) { onScene3D() }
             ToggleRow(Glyph.Brush, "QuickShape hold", state.quickShape) {
                 session.setQuickShape(it)
             }
