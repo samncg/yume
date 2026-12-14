@@ -1,9 +1,11 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="Yume" width="640">
+  <img src="docs/images/icon.png" alt="Yume Lab: a girl in profile with lavender hair, painted in flat watercolour" width="220">
 </p>
 
+<h1 align="center">Yume Lab</h1>
+
 <p align="center">
-  <b>A painting studio for Android tablets and phones.</b><br>
+  <b>A painting studio for Android phones, tablets and foldables.</b><br>
   Pressure-sensitive brushes, layers, blend modes and canvases up to 16K, made for the pen.
 </p>
 
@@ -15,15 +17,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/editor.jpg" alt="The Yume editor" width="900">
+  <img src="docs/images/editor.jpg" alt="The Yume Lab editor" width="900">
 </p>
 
 ---
 
-## Why Yume
+## Why Yume Lab
 
-Yume (夢, "dream") is a drawing and painting app built around a stylus on a
-big screen. The canvas gets the whole display, everything else floats on frosted
+Yume Lab (夢, "dream") is a drawing and painting app for a pen or a finger, on
+any screen size. The canvas gets the whole display, everything else floats on frosted
 glass, and every gesture, button and default can be changed in Settings.
 
 - **Feels like paper.** Strokes follow pressure and tilt, a tremor filter smooths
@@ -31,7 +33,7 @@ glass, and every gesture, button and default can be changed in Settings.
 - **Goes big.** Sparse, tiled layers keep memory to the painted area, so a 6K
   canvas opens and paints like a small one (12K and 16K are there too, as
   experimental sizes).
-- **Tablet or phone.** On a phone the tools move to a bar at the bottom, in
+- **Phone, tablet or foldable.** On a phone the tools move to a bar at the bottom, in
   thumb reach, and the gallery, Brush Studio and every panel rearrange for a
   narrow screen.
 - **Never loses work.** Everything saves as you go, recovers after a crash, and
@@ -68,7 +70,8 @@ glass, and every gesture, button and default can be changed in Settings.
   copy all layers; transform with free, distort (perspective) and warp modes;
   a paint bucket that closes gaps in line art, follows a reference layer and
   sets its threshold as you drag; a clone tool that paints with pixels
-  copied from another spot; gradient, liquify and text; and shapes that stay
+  copied from another spot; gradient, liquify and text; a colour picker
+  (tap the canvas to take its colour); and shapes that stay
   editable (resize, rotate, move, round the corners) until you apply them.
 - Adjustments: hue, saturation, brightness, blur, noise, sharpen, motion blur,
   curves, levels, colour balance, gradient map, posterize and threshold, plus
@@ -81,7 +84,7 @@ glass, and every gesture, button and default can be changed in Settings.
   rulers, plus mirror and radial symmetry.
 - **Pattern mode**: the canvas is one tile of a seamless pattern (tile, brick
   or half drop). Strokes wrap across its edges and the repeats show around it.
-- **AI tools, all on the tablet** (nothing is uploaded; models download once,
+- **AI tools, all on your device** (nothing is uploaded; models download once,
   on first use):
   - Background removal tuned for illustrations or photos that usually works
     first time, with settings for the edge, and marks you paint to keep or
@@ -114,8 +117,9 @@ glass, and every gesture, button and default can be changed in Settings.
 <img src="docs/images/settings.jpg" alt="Settings: themes, layout and defaults" width="640">
 
 - Dark and light themes, accent colours and interface size.
-- Rearrange or hide the top bar's pills and the toolbar's tools; hidden tools
-  stay one tap away under More.
+- Rearrange or hide the top bar's pills and the toolbar's tools; hidden tools,
+  and any that don't fit the width (a phone in portrait, split screen), stay
+  one tap away under More.
 - Remap every gesture, the pen's button and keyboard shortcuts.
 - Starting defaults for every tool: brushes, colour, selection shape, fill,
   gradient, shape, liquify and text options.
@@ -130,15 +134,18 @@ glass, and every gesture, button and default can be changed in Settings.
   OpenRaster (layers for Krita and others) or a
   **timelapse video** of the painting, with progress as it works.
 - Open Photoshop PSD files as new artworks (RGB or greyscale, 8 or 16 bit).
-- Back up and restore whole projects.
+- Save a whole project as one **`.yume` file** (every layer, mask, group,
+  blend mode, the undo history, guides, symmetry and the selection) and open
+  it again with Open .yume, or from a file manager, exactly as it was.
 - A step-by-step, animated guide that walks through everything.
 
 ## Install
 
 Download the APK from the [latest release](../../releases/latest) and open it on
-your tablet (allow installs from your browser or file manager when asked).
-Yume needs Android 10 or newer. It runs on phones too (the interface rearranges
-itself for a narrow screen), but a tablet with a stylus is where it shines.
+your phone or tablet (allow installs from your browser or file manager when asked).
+Yume Lab needs Android 10 or newer and works on phones, tablets and foldables:
+the interface rearranges itself for the screen it is on, and a stylus adds
+pressure and tilt.
 
 > The release APK is signed with a development key, so Android may warn about
 > it, and it installs as a separate app from any Play Store build.

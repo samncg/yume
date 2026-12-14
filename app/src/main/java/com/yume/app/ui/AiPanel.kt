@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
 private var lastAiPage = 0
 
 /**
- * The AI tab: background removal and upscaling, both on the tablet. A model
+ * The AI tab: background removal and upscaling, both on the device. A model
  * is downloaded once, the first time its tool needs it.
  */
 @Composable
@@ -73,7 +73,7 @@ internal fun AiTab(
 private fun AiHome(state: EditorUiState, session: DrawingSession, canUpscale: Boolean, open: (Int) -> Unit) {
     val samples = remember { aiSamples() }
     Text(
-        "Runs entirely on this tablet. Each model downloads once, the first time a tool needs it.",
+        "Runs entirely on this device. Each model downloads once, the first time a tool needs it.",
         style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
     )
     Spacer(Modifier.height(8.dp))
@@ -98,7 +98,7 @@ private fun AiHome(state: EditorUiState, session: DrawingSession, canUpscale: Bo
                 Text(
                     when {
                         st?.running == true -> "Downloading… ${(st.fraction * 100).roundToInt()}%"
-                        ready -> "On this tablet · ${m.megabytes} MB"
+                        ready -> "On this device · ${m.megabytes} MB"
                         else -> "Not downloaded · ${m.megabytes} MB"
                     },
                     style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
@@ -115,7 +115,7 @@ private fun AiHome(state: EditorUiState, session: DrawingSession, canUpscale: Bo
         Spacer(Modifier.height(6.dp))
     }
     Text(
-        "Models: IS-Net (Apache-2.0), Real-ESRGAN (BSD-3-Clause). Nothing you draw leaves the tablet.",
+        "Models: IS-Net (Apache-2.0), Real-ESRGAN (BSD-3-Clause). Nothing you draw leaves the device.",
         style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
     )
 }
@@ -138,7 +138,7 @@ private fun NpuRow() {
         when {
             model != null -> "Preparing ${model.label} for the NPU. This happens once per model and can take up to a minute."
             com.yume.app.ai.Onnx.npuStruckOut -> "Turned off after a problem with the NPU. Turn it on to try again."
-            on -> "The tools run on this tablet's Snapdragon NPU, many times faster than the CPU."
+            on -> "The tools run on this device's Snapdragon NPU, many times faster than the CPU."
             else -> "The tools run on the CPU."
         },
         style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim,
@@ -155,7 +155,7 @@ private fun ModelNeeded(model: AiModel, why: String, onReady: () -> Unit) {
     Text(why, style = MaterialTheme.typography.bodySmall, color = YumeColors.text)
     Spacer(Modifier.height(4.dp))
     Text(
-        "${model.purpose}: a one-time download of ${model.megabytes} MB. It runs entirely on this tablet.",
+        "${model.purpose}: a one-time download of ${model.megabytes} MB. It runs entirely on this device.",
         style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
     )
     Spacer(Modifier.height(8.dp))

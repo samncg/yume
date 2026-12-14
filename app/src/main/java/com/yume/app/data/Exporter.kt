@@ -25,8 +25,31 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
+/**
+ * The `.yume` project file: the native project folder (manifest, layer and
+ * mask files, undo history, reference, timelapse) zipped as it is, after a
+ * header entry ([HEADER]) naming the format and its version. Opening one
+ * unpacks it as a new project, so a round trip gives back exactly what the
+ * project folder held. Older backups (`.yume.zip`, version 1) are the same
+ * layout and open the same way.
+ */
+object YumeFile {
+    const val EXT = "yume"
+    /** What a `.yume` file is shared as. */
+    const val MIME = "application/x-yume"
+    /** The document pickers keep a name with an unknown extension as it is only for this type. */
+    const val PICKER_MIME = "application/octet-stream"
+    const val HEADER = "yume-backup.json"
+    const val FORMAT = "yume-project"
+    /** 2: the `.yume` file (adds app, createdAt and the selection entry). */
+    const val VERSION = 2
+    /** A project-folder file only a `.yume` carries: the selection, as rectangles. */
+    const val SELECTION = "selection.json"
+}
+
 /** What the user can export a document as. */
-enum class ExportFormat(val label: String, val ext: String, val mime: String) {
+enum class ExportFormat(val label: String, val ext: String, val mime: String, val pickerMime: String = mime) {
+    Yume("Yume Lab project (.yume)", YumeFile.EXT, YumeFile.MIME, YumeFile.PICKER_MIME),
     Png("PNG", "png", "image/png"),
     Jpeg("JPEG", "jpg", "image/jpeg"),
     Webp("WebP", "webp", "image/webp"),
@@ -246,17 +269,35 @@ object Exporter {
     /** Folders that are scratch and never part of a backup. */
     private val SKIP = setOf("journal", "cache")
 
-    /** Zips a (saved) project folder. */
-    fun backup(projectDir: File, out: OutputStream): Boolean = runCatching {
+    /**
+     * Zips a (saved) project folder as a `.yume` file ([YumeFile]). [extra]
+     * adds files to the packed folder (name -> bytes) that the folder itself
+     * does not keep, such as the selection.
+     */
+    fun backup(projectDir: File, out: OutputStream, extra: Map<String, ByteArray> = emptyMap()): Boolean = runCatching {
         ZipOutputStream(out).use { zip ->
-            zip.putNextEntry(ZipEntry("yume-backup.json"))
-            zip.write(JSONObject().put("format", "yume-project").put("version", 1).toString().toByteArray())
+            zip.putNextEntry(ZipEntry(YumeFile.HEADER))
+            zip.write(
+                JSONObject()
+                    .put("format", YumeFile.FORMAT)
+                    .put("version", YumeFile.VERSION)
+                    .put("app", "Yume Lab")
+                    .put("createdAt", System.currentTimeMillis())
+                    .toString().toByteArray()
+            )
             zip.closeEntry()
             projectDir.walkTopDown().filter { it.isFile }.forEach { f ->
                 val rel = f.relativeTo(projectDir).invariantSeparatorsPath
                 if (rel.substringBefore('/') in SKIP || rel.endsWith(".tmp")) return@forEach
+                // A stale selection file is replaced by the one given.
+                if (rel in extra) return@forEach
                 zip.putNextEntry(ZipEntry("project/$rel"))
                 f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            for ((name, bytes) in extra) {
+                zip.putNextEntry(ZipEntry("project/$name"))
+                zip.write(bytes)
                 zip.closeEntry()
             }
         }
@@ -277,7 +318,15 @@ object Exporter {
             ZipInputStream(input).use { zin ->
                 while (true) {
                     val e = zin.nextEntry ?: break
-                    if (e.name == "yume-backup.json") { sawMarker = true; continue }
+                    if (e.name == YumeFile.HEADER) {
+                        // A file from a newer Yume Lab may hold what this one
+                        // cannot read: refused rather than half opened.
+                        val header = runCatching { JSONObject(String(zin.readBytes())) }.getOrNull()
+                        val version = header?.optInt("version", 1) ?: 1
+                        if (version > YumeFile.VERSION) return@runCatching false
+                        sawMarker = true
+                        continue
+                    }
                     if (e.isDirectory || !e.name.startsWith("project/")) continue
                     val rel = e.name.removePrefix("project/")
                     val dest = File(root, rel).canonicalFile

@@ -413,7 +413,7 @@ private fun RingSettings() {
 
 @Composable
 private fun ShortcutsTab() {
-    Hint("For a keyboard connected to the tablet. Tap Set, then press the keys. Esc cancels.")
+    Hint("For a keyboard connected to this device. Tap Set, then press the keys. Esc cancels.")
     Customization.Action.entries.filter { it != Customization.Action.None }.forEach { a ->
         val combo = Customization.shortcuts[a]
         val teaching = Customization.learning == a
@@ -579,7 +579,7 @@ private fun AboutTab() {
             Text(value, style = MaterialTheme.typography.bodyMedium, color = YumeColors.text)
         }
     }
-    SectionLabel("Yume")
+    SectionLabel("Yume Lab")
     Spacer(Modifier.height(6.dp))
     line("Version", "${com.yume.app.BuildConfig.VERSION_NAME} (${com.yume.app.BuildConfig.VERSION_CODE})")
     line("Build", "${com.yume.app.BuildConfig.BUILD_TYPE} · ${com.yume.app.BuildConfig.GIT_SHA}")
@@ -589,7 +589,7 @@ private fun AboutTab() {
     Spacer(Modifier.height(6.dp))
     line("Model", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
     line("Android", "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
-    line("Memory for Yume", "${Runtime.getRuntime().maxMemory() / (1024 * 1024)} MB")
+    line("Memory for Yume Lab", "${Runtime.getRuntime().maxMemory() / (1024 * 1024)} MB")
 }
 
 // ------------------------------------------------------------------ Defaults

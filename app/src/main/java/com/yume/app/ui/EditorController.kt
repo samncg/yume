@@ -183,6 +183,7 @@ class EditorController(
             // stroke does not pay for the allocation inside its first frame.
             _session.value?.warmup()
             runCatching { loadReference() }
+            _session.value?.let { runCatching { loadPackedSelection(it) } }
         }
     }
 
@@ -405,10 +406,11 @@ class EditorController(
         saveNowLocked(session, pictureSaved)
     }
 
+    /** Returns true when the whole document reached disk (and its history was written after it). */
     private fun saveNowLocked(
         session: DrawingSession,
         pictureSaved: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
-    ) {
+    ): Boolean {
         if (com.yume.app.data.Customization.persistToolSettings) {
             runCatching { com.yume.app.data.Customization.saveToolState(session.toolStateJson()) }
         }
@@ -429,8 +431,8 @@ class EditorController(
                 historyToSave = runCatching { session.historyForDiskNow(savedIds) }.getOrNull()
                 protectIds = runCatching { session.fileBackedHistoryIds() }.getOrDefault(emptySet())
             }
-        ) return
-        val snap = snapshot ?: return
+        ) return false
+        val snap = snapshot ?: return false
         val saved = runCatching { store.saveProject(projectId, snap) }.isSuccess
         pictureSaved?.complete(saved && store.lastSaveComplete)
         if (saved && store.lastSaveComplete) {
@@ -447,8 +449,10 @@ class EditorController(
             tileCache?.lastError = null
             _message.value = it
         }
+        val complete = saved && store.lastSaveComplete
+        var historySaved = historyToSave == null
         historyToSave?.let { history ->
-            runCatching { if (saved) store.saveHistory(projectId, history, store.historyStamp(projectId), protectIds) }
+            historySaved = runCatching { if (saved) store.saveHistory(projectId, history, store.historyStamp(projectId), protectIds) }.isSuccess && saved
             // The crops were copies for this write.
             history.entries.forEach { e -> e.tiles?.forEach { t -> t.before?.recycle(); t.after?.recycle() } }
         }
@@ -462,6 +466,34 @@ class EditorController(
                     store.writeLayerCache(projectId, layer.id, pixels)
                 }.getOrNull()
             }
+        }
+        return complete && historySaved
+    }
+
+    /**
+     * Writes the whole project as a `.yume` file: a full save first (pixels,
+     * undo history, guides and symmetry reach the project folder and the
+     * crash journal is folded in), then the folder is packed with the
+     * selection, all under the save lock so no autosave changes a file while
+     * it is read.
+     */
+    private suspend fun writeYume(session: DrawingSession, out: java.io.OutputStream): Boolean = saveMutex.withLock {
+        if (!saveNowLocked(session)) return@withLock false
+        var selection: android.graphics.Region? = null
+        session.runOnOwner { selection = session.engine.selection?.let { android.graphics.Region(it) } }
+        val extra = selection?.let { mapOf(com.yume.app.data.YumeFile.SELECTION to selectionJson(it).toByteArray()) } ?: emptyMap()
+        store.backupProject(projectId, out, extra)
+    }
+
+    /** Restores the selection a `.yume` file carried (once: the file is removed). */
+    private fun loadPackedSelection(session: DrawingSession) {
+        val f = java.io.File(store.projectDir(projectId), com.yume.app.data.YumeFile.SELECTION)
+        if (!f.exists()) return
+        val region = runCatching { selectionFromJson(f.readText()) }.getOrNull()
+        f.delete()
+        if (region != null && !region.isEmpty) session.post {
+            session.engine.setSelection(region)
+            session.requestState()
         }
     }
 
@@ -483,6 +515,7 @@ class EditorController(
 
     private suspend fun writeFormat(session: com.yume.app.engine.DrawingSession, format: com.yume.app.data.ExportFormat, out: java.io.OutputStream): Boolean =
         when (format) {
+            com.yume.app.data.ExportFormat.Yume -> writeYume(session, out)
             com.yume.app.data.ExportFormat.Png -> com.yume.app.data.Exporter.writePng(session, out)
             com.yume.app.data.ExportFormat.Jpeg, com.yume.app.data.ExportFormat.Webp ->
                 com.yume.app.data.Exporter.writeRaster(session, format, out)
@@ -704,4 +737,24 @@ class EditorController(
         const val JOURNAL_MAX_BYTES = 96L * 1024L * 1024L
         val SaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
+}
+
+/** A selection as the rectangles of its region: {"rects": [[l, t, r, b], …]}. */
+internal fun selectionJson(region: android.graphics.Region): String {
+    val rects = org.json.JSONArray()
+    val it = android.graphics.RegionIterator(region)
+    val r = android.graphics.Rect()
+    while (it.next(r)) rects.put(org.json.JSONArray().put(r.left).put(r.top).put(r.right).put(r.bottom))
+    return org.json.JSONObject().put("rects", rects).toString()
+}
+
+/** The region [selectionJson] wrote. */
+internal fun selectionFromJson(json: String): android.graphics.Region {
+    val region = android.graphics.Region()
+    val rects = org.json.JSONObject(json).optJSONArray("rects") ?: return region
+    for (i in 0 until rects.length()) {
+        val a = rects.optJSONArray(i) ?: continue
+        region.op(a.optInt(0), a.optInt(1), a.optInt(2), a.optInt(3), android.graphics.Region.Op.UNION)
+    }
+    return region
 }

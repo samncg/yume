@@ -306,6 +306,10 @@ object YumeHarness {
                 } else if (only == "solids") {
                     out.append(scoreSparseStore())
                     out.append(scoreSolidMemory())
+                } else if (only == "iconreplay") {
+                    out.append(IconPainting.replay(app))
+                } else if (only == "yumefile") {
+                    out.append(scoreYumeFile(app))
                 } else if (only == "shapes") {
                     out.append(scoreShapes())
                     out.append(scoreBackup(app))
@@ -3976,6 +3980,234 @@ object YumeHarness {
             cache?.close()
             runCatching { ps.deleteProject(project.id) }
             TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /**
+     * `.yume` round trip, dense and sparse: a project with painted layers, a
+     * painted mask, a group (blend, opacity), a clipping layer, symmetry, a
+     * selection and an undo history with steps on both stacks is saved as the
+     * editor saves it, exported as `.yume`, and opened again as a new project.
+     * Every packed file must come back byte for byte; the reopened layers
+     * (pixels and masks), their properties, the composite, the history (length,
+     * applied steps, and the picture after undoing all and redoing all) and
+     * the selection must equal those of the original project reopened.
+     */
+    private fun scoreYumeFile(app: YumeApp): String {
+        val out = StringBuilder()
+        for (sparse in listOf(false, true)) {
+            val label = if (sparse) "sparse" else "dense"
+            val oldS = TileStoreConfig.useSparseLayers
+            TileStoreConfig.useSparseLayers = sparse
+            val ps = app.projectStore
+            val w = 1024
+            val h = 768
+            val project = ps.createProject("harness-yume-$label", w, h, BG)
+            var restored: String? = null
+            try {
+                val engine = DrawingEngine(w, h)
+                engine.backgroundColor = BG
+                val session = DrawingSession("yf", "YF", engine, History())
+                identityView(session, w, h)
+                session.presets = presets
+                session.activePresetId = hard.id
+                session.assist = 0f
+                session.quickShapeEnabled = false
+                session.category = BrushCategory.Brush
+                session.setBrushSize(40f)
+                session.runCommands()
+                val a = engine.newLayer("Ink")
+                val b = engine.newLayer("Masked")
+                val c = engine.newLayer("Clipped")
+                val group = engine.newGroup("Group")
+                group.blend = LayerBlend.Multiply
+                group.opacity = 0.6f
+                b.groupId = group.id
+                c.groupId = group.id
+                c.clipping = true
+                a.blend = LayerBlend.Screen
+                a.opacity = 0.8f
+                engine.symmetryX = true
+                engine.symmetryXPos = 400f
+                engine.compositeAll()
+                engine.selectLayer(a.id)
+                session.color = 0xFF2050C0.toInt()
+                session.stroke(listOf(P(100f, 100f), P(500f, 300f), P(900f, 200f)))
+                session.runCommands()
+                engine.selectLayer(b.id)
+                session.color = 0xFFC03020.toInt()
+                session.stroke(listOf(P(150f, 600f), P(600f, 400f), P(950f, 650f)))
+                session.runCommands()
+                engine.addMask(b)
+                session.color = 0xFF000000.toInt()
+                session.stroke(listOf(P(300f, 350f), P(700f, 700f)))
+                session.runCommands()
+                b.editMask = false
+                engine.selectLayer(c.id)
+                session.color = 0xFF30A040.toInt()
+                session.stroke(listOf(P(200f, 500f), P(800f, 520f)))
+                session.runCommands()
+                session.stroke(listOf(P(250f, 300f), P(260f, 700f)))
+                session.runCommands()
+                // One step undone: the redo stack travels too.
+                session.undo()
+                session.runCommands()
+                val selection = Region(120, 80, 520, 360).apply { op(600, 400, 900, 700, Region.Op.UNION) }
+                engine.setSelection(selection)
+                engine.compositeAll()
+
+                // Save as the editor does, until every step is on disk.
+                val steps = session.history.totalCount
+                var hist: com.yume.app.engine.PersistedHistory? = null
+                var rounds = 0
+                do {
+                    val snap = session.snapshotNow()
+                    hist = session.historyForDiskNow(ps.savedHistoryIds(project.id))
+                    ps.saveProject(project.id, snap)
+                    ps.saveHistory(project.id, hist!!, ps.historyStamp(project.id))
+                    hist!!.entries.forEach { e -> e.tiles?.forEach { t -> t.before?.recycle(); t.after?.recycle() } }
+                    rounds++
+                } while (hist!!.entries.size < steps && rounds < 6)
+
+                // Export and open again, as the editor and the gallery do.
+                val file = File(cacheRoot, "harness-$label.yume")
+                val sel = engine.selection?.let { com.yume.app.ui.selectionJson(it) }
+                val extra = sel?.let { mapOf(com.yume.app.data.YumeFile.SELECTION to it.toByteArray()) } ?: emptyMap()
+                val exported = file.outputStream().use { ps.backupProject(project.id, it, extra) }
+                val header = runCatching {
+                    java.util.zip.ZipFile(file).use { z ->
+                        val e = z.getEntry(com.yume.app.data.YumeFile.HEADER)
+                        org.json.JSONObject(z.getInputStream(e).bufferedReader().readText())
+                    }
+                }.getOrNull()
+                restored = file.inputStream().use { ps.restoreProject(it, "") }
+                file.delete()
+                val back = restored?.let { ps.projectDir(it) }
+                val dir = ps.projectDir(project.id)
+
+                // Files: every packed file byte for byte (the manifest's name and
+                // time are the only fields allowed to differ).
+                var sameFiles = back != null
+                var fileCount = 0
+                if (back != null) {
+                    dir.walkTopDown().filter { it.isFile }.forEach { f ->
+                        val rel = f.relativeTo(dir).invariantSeparatorsPath
+                        if (rel.startsWith("journal/") || rel.startsWith("cache/") || rel.endsWith(".tmp")) return@forEach
+                        val g = File(back, rel)
+                        fileCount++
+                        val same = if (rel == "manifest.json") {
+                            fun norm(x: File) = runCatching {
+                                org.json.JSONObject(x.readText()).apply { remove("updatedAt") }.toString()
+                            }.getOrNull()
+                            g.exists() && norm(f) != null && norm(f) == norm(g)
+                        } else g.exists() && g.readBytes().contentEquals(f.readBytes())
+                        if (!same) {
+                            sameFiles = false
+                            out.append("  yumefile $label: differs $rel\n")
+                        }
+                    }
+                }
+
+                // Reopen both from disk, as the editor opens a project.
+                fun reopen(id: String): Triple<DrawingEngine, com.yume.app.data.LoadedProject, DrawingSession?> {
+                    val lp = ps.loadProject(id)!!
+                    val e = DrawingEngine(lp.width, lp.height)
+                    e.backgroundColor = lp.background
+                    e.symmetryX = lp.symmetryX
+                    e.symmetryY = lp.symmetryY
+                    if (lp.symmetryXPos > 0f) e.symmetryXPos = lp.symmetryXPos
+                    if (lp.symmetryYPos > 0f) e.symmetryYPos = lp.symmetryYPos
+                    e.loadExtras(lp.extras)
+                    for (d in lp.layers) {
+                        val ly = e.newLayer(name = d.name, bitmap = d.bitmap, backingFile = d.file)
+                        ly.opacity = d.opacity; ly.blend = d.blend; ly.visible = d.visible
+                        ly.alphaLock = d.alphaLock; ly.locked = d.locked; ly.clipping = d.clipping
+                        ly.adoptMask(d.mask, d.maskFile)
+                        ly.maskEnabled = d.maskEnabled
+                    }
+                    val gmap = HashMap<Long, Long>()
+                    for (g in lp.groups) {
+                        val ng = e.newGroup(g.name)
+                        ng.opacity = g.opacity; ng.blend = g.blend; ng.visible = g.visible
+                        ng.locked = g.locked; ng.expanded = g.expanded
+                        gmap[g.id] = ng.id
+                    }
+                    lp.layers.forEachIndexed { i, d ->
+                        val ly = e.layers[i]
+                        ly.groupId = gmap[d.groupId] ?: 0L
+                        if (ly.groupId != 0L) ly.opacity = 1f
+                    }
+                    e.compositeAll()
+                    val hist2 = ps.loadHistory(id, ps.historyStamp(id)) ?: return Triple(e, lp, null)
+                    val s2 = DrawingSession("yf-$id", "YF2", e, History())
+                    identityView(s2, lp.width, lp.height)
+                    val ids = HashMap<Long, Long>()
+                    lp.layers.forEachIndexed { i, d -> if (d.id != 0L) ids[d.id] = e.layers[i].id }
+                    s2.restoreHistory(hist2, gmap, ids)
+                    s2.runCommands()
+                    return Triple(e, lp, s2)
+                }
+                fun props(e: DrawingEngine) = e.layers.joinToString("|") {
+                    "${it.name},${it.opacity},${it.blend},${it.visible},${it.clipping},${it.hasMask},${it.maskEnabled}," +
+                        (e.groups.indexOfFirst { g -> g.id == it.groupId })
+                } + ";" + e.groups.joinToString("|") { "${it.name},${it.opacity},${it.blend},${it.visible}" } +
+                    ";sym=${e.symmetryX},${e.symmetryXPos},${e.symmetryY};extras=${e.extrasJson()}"
+                fun state(e: DrawingEngine): String { e.compositeAll(); return e.layers.joinToString(" ") { hashLayer(it) } + " C=" + compositeHash(e) }
+
+                val (eo, _, so) = reopen(project.id)
+                val r = restored?.let { reopen(it) }
+                val layersOrig = state(eo)
+                val layersBack = r?.let { state(it.first) }
+                val propsSame = r != null && props(eo) == props(r.first)
+                val histO = ps.loadHistory(project.id, ps.historyStamp(project.id))
+                val histR = restored?.let { ps.loadHistory(it, ps.historyStamp(it)) }
+                val histSame = histO != null && histR != null &&
+                    histO.entries.size == histR.entries.size && histO.appliedCount == histR.appliedCount &&
+                    histO.entries.map { it.label } == histR.entries.map { it.label }
+                fun walk(s: DrawingSession?, e: DrawingEngine): String {
+                    s ?: return "no history"
+                    var guard = 0
+                    while (s.history.canUndo && guard++ < 100) { s.undo(); s.runCommands() }
+                    val first = state(e)
+                    guard = 0
+                    while (s.history.canRedo && guard++ < 100) { s.redo(); s.runCommands() }
+                    return first + " / " + state(e)
+                }
+                val walkO = walk(so, eo)
+                val walkR = r?.let { walk(it.third, it.first) }
+                val selBack = restored?.let { File(ps.projectDir(it), com.yume.app.data.YumeFile.SELECTION) }
+                    ?.takeIf { it.exists() }?.let { com.yume.app.ui.selectionFromJson(it.readText()) }
+                fun rects(rg: Region?): List<Rect> {
+                    val list = ArrayList<Rect>()
+                    if (rg == null) return list
+                    val it = RegionIterator(rg)
+                    val rr = Rect()
+                    while (it.next(rr)) list.add(Rect(rr))
+                    return list
+                }
+                val selSame = selBack != null && rects(selBack) == rects(engine.selection)
+                val live = engine.layers.joinToString(" ") { hashLayer(it) }
+                val pass = exported && header?.optInt("version") == com.yume.app.data.YumeFile.VERSION && sameFiles &&
+                    layersOrig == layersBack && propsSame && histSame && histO!!.entries.size == steps &&
+                    walkO == walkR && walkR != "no history" && selSame
+                out.append(
+                    "yumefile $label: ${if (pass) "PASS" else "FAIL"} exported=$exported header=${header?.optString("format")}/v${header?.optInt("version")} " +
+                        "files=$fileCount same=$sameFiles layers=${layersOrig == layersBack} props=$propsSame " +
+                        "history=${histO?.entries?.size}/${histR?.entries?.size} of $steps (applied ${histO?.appliedCount}/${histR?.appliedCount}) " +
+                        "undoRedo=${walkO == walkR} selection=$selSame (${rects(engine.selection).size} rects) rounds=$rounds\n"
+                )
+                out.append("  yumefile $label: original $layersOrig\n  yumefile $label: restored $layersBack\n")
+                out.append("  yumefile $label: live engine ${if (live == layersOrig.substringBefore(" C=")) "= reopened" else "!= reopened ($live)"}\n")
+                session.history.clear()
+            } catch (t: Throwable) {
+                Log.e(TAG, "yumefile failed", t)
+                out.append("yumefile $label: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+            } finally {
+                runCatching { ps.deleteProject(project.id) }
+                restored?.let { runCatching { ps.deleteProject(it) } }
+                TileStoreConfig.useSparseLayers = oldS
+            }
         }
         return out.toString()
     }
