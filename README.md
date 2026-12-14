@@ -6,12 +6,12 @@
 
 <p align="center">
   <b>A painting studio for Android phones, tablets and foldables.</b><br>
-  Pressure-sensitive brushes, layers, blend modes and canvases up to 16K, made for the pen.
+  Pressure-sensitive brushes, layers, blend modes and canvases up to 16K, for a pen or a finger.
 </p>
 
 <p align="center">
   <a href="../../releases/latest"><img alt="Download" src="https://img.shields.io/badge/download-APK-9E908A?style=for-the-badge&logo=android&logoColor=white"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-1.2.3-CFC6B8?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.4.0-CFC6B8?style=for-the-badge">
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-5B5352?style=for-the-badge&logo=android&logoColor=white">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7B6F6F?style=for-the-badge&logo=kotlin&logoColor=white">
 </p>
@@ -63,7 +63,7 @@ glass, and every gesture, button and default can be changed in Settings.
   groups (pass-through, like Photoshop) and drag-to-reorder.
 - Colour wheel, triangle, square, sliders, palettes and a **harmony** disc
   (opposite, split, analogous, triad and square schemes); eyedropper by holding the
-  pen still; **ColorDrop** fills by dragging the colour chip onto the canvas.
+  pen still, or with the colour picker tool; **ColorDrop** fills by dragging the colour chip onto the canvas.
 
 ### Tools
 - Selection (freehand, rectangle, oval, automatic) with copy, cut, paste and
@@ -134,6 +134,7 @@ glass, and every gesture, button and default can be changed in Settings.
   OpenRaster (layers for Krita and others) or a
   **timelapse video** of the painting, with progress as it works.
 - Open Photoshop PSD files as new artworks (RGB or greyscale, 8 or 16 bit).
+- Older `.zip` backups still open with Open .yume.
 - Save a whole project as one **`.yume` file** (every layer, mask, group,
   blend mode, the undo history, guides, symmetry and the selection) and open
   it again with Open .yume, or from a file manager, exactly as it was.
