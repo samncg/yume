@@ -59,7 +59,7 @@ private val OPACITY_STEPS = floatArrayOf(1f, 0.6f, 0.3f)
  * A floating reference picture over the canvas. Drag it anywhere to move it,
  * pinch it (or drag the corner grip) to resize it, tap the eye to fade the
  * whole window so the canvas shows through, tap the clear button to remove
- * the picture's background (AI on the tablet; the plain colour key when the
+ * the picture's background (AI on the device; the plain colour key when the
  * model is not there and is not wanted), and long-press to pick a colour.
  */
 @Composable
@@ -74,7 +74,7 @@ fun ReferenceWindow(
     val image = remember(bitmap) { bitmap.asImageBitmap() }
     var clear by remember { mutableStateOf(false) }
     var keyed by remember(bitmap) { mutableStateOf<ImageBitmap?>(null) }
-    // The AI model this picture needs but the tablet does not have yet.
+    // The AI model this picture needs but the device does not have yet.
     var needModel by remember(bitmap) { mutableStateOf<com.yume.app.ai.AiModel?>(null) }
     // The user chose the plain colour key instead of downloading.
     var simple by remember(bitmap) { mutableStateOf(false) }
@@ -190,7 +190,7 @@ fun ReferenceWindow(
                             })
                         }
                 )
-                // The AI model is not on the tablet yet: offer it, or the plain key.
+                // The AI model is not on the device yet: offer it, or the plain key.
                 val missing = needModel
                 if (clear && keyed == null && missing != null) {
                     val st = downloads[missing]
@@ -203,7 +203,7 @@ fun ReferenceWindow(
                             .padding(10.dp)
                     ) {
                         Text(
-                            "Remove the background with AI: a one-time ${missing.megabytes} MB download, then it runs on this tablet.",
+                            "Remove the background with AI: a one-time ${missing.megabytes} MB download, then it runs on this device.",
                             style = MaterialTheme.typography.bodySmall, color = YumeColors.text
                         )
                         Spacer(Modifier.height(6.dp))

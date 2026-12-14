@@ -306,6 +306,8 @@ object YumeHarness {
                 } else if (only == "solids") {
                     out.append(scoreSparseStore())
                     out.append(scoreSolidMemory())
+                } else if (only == "iconreplay") {
+                    out.append(IconPainting.replay(app))
                 } else if (only == "yumefile") {
                     out.append(scoreYumeFile(app))
                 } else if (only == "shapes") {

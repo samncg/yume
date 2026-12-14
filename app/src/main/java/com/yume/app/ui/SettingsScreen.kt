@@ -413,7 +413,7 @@ private fun RingSettings() {
 
 @Composable
 private fun ShortcutsTab() {
-    Hint("For a keyboard connected to the tablet. Tap Set, then press the keys. Esc cancels.")
+    Hint("For a keyboard connected to this device. Tap Set, then press the keys. Esc cancels.")
     Customization.Action.entries.filter { it != Customization.Action.None }.forEach { a ->
         val combo = Customization.shortcuts[a]
         val teaching = Customization.learning == a

@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="Yume Lab" width="640">
+  <img src="docs/images/icon.png" alt="Yume Lab: a girl in profile with lavender hair, painted in flat watercolour" width="220">
 </p>
 
 <h1 align="center">Yume Lab</h1>
 
 <p align="center">
-  <b>A painting studio for Android tablets and phones.</b><br>
+  <b>A painting studio for Android phones, tablets and foldables.</b><br>
   Pressure-sensitive brushes, layers, blend modes and canvases up to 16K, made for the pen.
 </p>
 
@@ -24,8 +24,8 @@
 
 ## Why Yume Lab
 
-Yume Lab (夢, "dream") is a drawing and painting app built around a stylus on a
-big screen. The canvas gets the whole display, everything else floats on frosted
+Yume Lab (夢, "dream") is a drawing and painting app for a pen or a finger, on
+any screen size. The canvas gets the whole display, everything else floats on frosted
 glass, and every gesture, button and default can be changed in Settings.
 
 - **Feels like paper.** Strokes follow pressure and tilt, a tremor filter smooths
@@ -33,7 +33,7 @@ glass, and every gesture, button and default can be changed in Settings.
 - **Goes big.** Sparse, tiled layers keep memory to the painted area, so a 6K
   canvas opens and paints like a small one (12K and 16K are there too, as
   experimental sizes).
-- **Tablet or phone.** On a phone the tools move to a bar at the bottom, in
+- **Phone, tablet or foldable.** On a phone the tools move to a bar at the bottom, in
   thumb reach, and the gallery, Brush Studio and every panel rearrange for a
   narrow screen.
 - **Never loses work.** Everything saves as you go, recovers after a crash, and
@@ -84,7 +84,7 @@ glass, and every gesture, button and default can be changed in Settings.
   rulers, plus mirror and radial symmetry.
 - **Pattern mode**: the canvas is one tile of a seamless pattern (tile, brick
   or half drop). Strokes wrap across its edges and the repeats show around it.
-- **AI tools, all on the tablet** (nothing is uploaded; models download once,
+- **AI tools, all on your device** (nothing is uploaded; models download once,
   on first use):
   - Background removal tuned for illustrations or photos that usually works
     first time, with settings for the edge, and marks you paint to keep or
@@ -142,9 +142,10 @@ glass, and every gesture, button and default can be changed in Settings.
 ## Install
 
 Download the APK from the [latest release](../../releases/latest) and open it on
-your tablet (allow installs from your browser or file manager when asked).
-Yume Lab needs Android 10 or newer. It runs on phones too (the interface rearranges
-itself for a narrow screen), but a tablet with a stylus is where it shines.
+your phone or tablet (allow installs from your browser or file manager when asked).
+Yume Lab needs Android 10 or newer and works on phones, tablets and foldables:
+the interface rearranges itself for the screen it is on, and a stylus adds
+pressure and tilt.
 
 > The release APK is signed with a development key, so Android may warn about
 > it, and it installs as a separate app from any Play Store build.
