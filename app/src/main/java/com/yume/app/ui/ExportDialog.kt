@@ -32,7 +32,7 @@ fun ExportDialog(
 ) {
     val busy by controller.exporting.collectAsStateWithLifecycle()
     val savers = ExportFormat.entries.map { f ->
-        f to rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(f.mime)) { uri ->
+        f to rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(f.pickerMime)) { uri ->
             if (uri != null) controller.exportTo(f, uri)
         }
     }
@@ -52,6 +52,7 @@ fun ExportDialog(
                         Column(Modifier.weight(1f)) {
                             Text(format.label, style = MaterialTheme.typography.bodyMedium, color = YumeColors.text)
                             val note = when (format) {
+                                ExportFormat.Yume -> "Everything, to open again in Yume Lab: layers, undo history, guides, selection"
                                 ExportFormat.Png -> "Full size, lossless"
                                 ExportFormat.Jpeg, ExportFormat.Webp ->
                                     if (big) "Scaled to 16 MP (use PNG for full size)" else "Full size"

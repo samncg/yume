@@ -108,7 +108,17 @@ private val PAD = 4.dp
 fun capsuleButtonFor(width: androidx.compose.ui.unit.Dp, count: Int): androidx.compose.ui.unit.Dp {
     if (count <= 0) return BUTTON
     val b = (width - PAD * 2 - GAP * (count - 1)) / count
-    return b.coerceIn(30.dp, BUTTON)
+    return b.coerceIn(CAPSULE_MIN_BUTTON, BUTTON)
+}
+
+/** The smallest a capsule button gets before tools move into More. */
+val CAPSULE_MIN_BUTTON = 30.dp
+
+/** How many buttons of a capsule fit into [width] at their smallest size. */
+fun capsuleCapacity(width: androidx.compose.ui.unit.Dp): Int {
+    val room = width - PAD * 2 + GAP
+    if (room <= 0.dp) return 0
+    return (room / (CAPSULE_MIN_BUTTON + GAP)).toInt()
 }
 
 /**

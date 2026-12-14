@@ -236,6 +236,11 @@ class CanvasView(
             return
         }
 
+        // The colour picker tool: any touch samples (two fingers still pan).
+        if (session.tool == Tool.Picker) {
+            startPickTool(event.x, event.y, stylus)
+            return
+        }
         val target = when {
             session.tool == Tool.Selection -> Mode.Selection
             session.tool == Tool.Transform -> Mode.Transform
@@ -319,7 +324,10 @@ class CanvasView(
         } else if (mode == Mode.Stroke || mode == Mode.Selection || mode == Mode.Transform || mode == Mode.Pick) {
             // A slower second finger: roll back whatever the first one started.
             session.pushInput(InputEvent.CancelStroke)
-            if (mode == Mode.Pick) session.pushInput(InputEvent.PickEnd)
+            if (mode == Mode.Pick) {
+                dropPendingPick()
+                session.pushInput(InputEvent.PickEnd)
+            }
         }
         mode = Mode.None
         twoFinger = true
@@ -362,7 +370,7 @@ class CanvasView(
         when (mode) {
             Mode.Stroke, Mode.Selection, Mode.Transform -> session.pushInput(moveEvent(event, index))
             Mode.Pending -> pendingEvents.add(moveEvent(event, index))
-            Mode.Pick -> session.pushInput(InputEvent.PickMove(event.x, event.y))
+            Mode.Pick -> if (!movePendingPick(event.x, event.y)) session.pushInput(InputEvent.PickMove(event.x, event.y))
             Mode.None -> Unit
         }
 
@@ -417,7 +425,10 @@ class CanvasView(
             when (mode) {
                 Mode.Stroke, Mode.Selection, Mode.Transform ->
                     session.pushInput(InputEvent.Up(activePointerId))
-                Mode.Pick -> session.pushInput(InputEvent.PickEnd)
+                Mode.Pick -> {
+                    flushPendingPick()
+                    session.pushInput(InputEvent.PickEnd)
+                }
                 Mode.Pending, Mode.None -> Unit
             }
         }
@@ -437,6 +448,7 @@ class CanvasView(
         cancelQuickShape()
         cancelMenuHold()
         menuHoldFired = false
+        dropPendingPick()
         session.pushInput(InputEvent.CancelStroke)
         session.pushInput(InputEvent.PickEnd)
         mode = Mode.None
@@ -485,6 +497,47 @@ class CanvasView(
             filtered[1] = y
         }
         if (predictStroke) predictor.add(filtered[0], filtered[1], t)
+    }
+
+    // Colour picker tool. A finger's first sample waits as long as a finger
+    // stroke does, so a pinch that starts with the picker selected pans
+    // instead of taking a colour; a quick tap still samples, on release.
+    private var pickPending: Runnable? = null
+    private var pickX = 0f
+    private var pickY = 0f
+
+    private fun startPickTool(x: Float, y: Float, stylus: Boolean) {
+        mode = Mode.Pick
+        dropPendingPick()
+        if (stylus) {
+            session.pushInput(InputEvent.PickStart(x, y))
+            return
+        }
+        pickX = x
+        pickY = y
+        val action = Runnable { flushPendingPick() }
+        pickPending = action
+        handler.postDelayed(action, FINGER_COMMIT_MS)
+    }
+
+    /** True while the first sample is still waiting (the position is kept for it). */
+    private fun movePendingPick(x: Float, y: Float): Boolean {
+        if (pickPending == null) return false
+        pickX = x
+        pickY = y
+        return true
+    }
+
+    private fun flushPendingPick() {
+        val action = pickPending ?: return
+        handler.removeCallbacks(action)
+        pickPending = null
+        if (mode == Mode.Pick) session.pushInput(InputEvent.PickStart(pickX, pickY))
+    }
+
+    private fun dropPendingPick() {
+        pickPending?.let { handler.removeCallbacks(it) }
+        pickPending = null
     }
 
     private fun scheduleLongPress(delay: Long = com.yume.app.data.AppSettings.eyedropperHoldMs.toLong()) {

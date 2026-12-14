@@ -2646,7 +2646,7 @@ class DrawingSession(
             Tool.Smudge -> category = BrushCategory.Smudge
             Tool.Clone -> category = BrushCategory.Brush
             Tool.Selection, Tool.Transform, Tool.Fill, Tool.Gradient,
-            Tool.Shape, Tool.Liquify, Tool.Text -> Unit
+            Tool.Shape, Tool.Liquify, Tool.Text, Tool.Picker -> Unit
         }
         if (newTool == Tool.Brush || newTool == Tool.Eraser || newTool == Tool.Smudge || newTool == Tool.Clone) {
             val list = presetsOf(category)

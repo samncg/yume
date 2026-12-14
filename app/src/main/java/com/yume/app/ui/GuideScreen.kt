@@ -65,6 +65,7 @@ private val GUIDE = listOf(
         listOf(
             GuideItem("Hold still at the end of a stroke", "QuickShape: the stroke snaps to a line, arc, ellipse or polygon; keep holding and move to adjust it"),
             GuideItem("Hold still at the start of a stroke", "Eyedropper: pick the colour under the pen (brush, eraser, smudge)"),
+            GuideItem("Colour picker (toolbar)", "Tap or drag on the canvas to take its colour; two fingers still pan"),
             GuideItem("Drag the colour chip onto the canvas", "ColorDrop: fill the area under your finger with the current colour"),
             GuideItem("…rest before letting go, then slide sideways", "Set the ColorDrop threshold live; lift to keep it"),
             GuideItem("Pen barrel button", "Paint with the eraser while it is held"),
@@ -114,10 +115,11 @@ private val GUIDE = listOf(
         "Gallery and files",
         listOf(
             GuideItem("Tap a card", "Open the artwork"),
-            GuideItem("Card menu (… or long-press)", "Pin to the top, rename, back up, duplicate or delete"),
+            GuideItem("Card menu (… or long-press)", "Pin to the top, rename, export .yume, duplicate or delete"),
             GuideItem("New canvas", "Pick a shape and a resolution up to 16K, or type a size"),
-            GuideItem("Import…", "Open a Photoshop .psd, or bring back a backup .zip"),
-            GuideItem("Actions → Export", "PNG, JPEG, WebP, PDF, OpenRaster, timelapse video, or share")
+            GuideItem("Open .yume", "Open a Yume Lab project file, exactly as it was saved"),
+            GuideItem("Import…", "Open a Photoshop .psd, or bring back an older backup .zip"),
+            GuideItem("Actions → Export", "A .yume project, PNG, JPEG, WebP, PDF, PSD, OpenRaster, timelapse video, or share")
         )
     ),
     GuideSection(
@@ -138,7 +140,7 @@ private class TutorialStep(val glyph: Glyph, val title: String, val body: List<S
 
 private val TUTORIAL = listOf(
     TutorialStep(
-        Glyph.Sparkle, "Welcome to Yume",
+        Glyph.Sparkle, "Welcome to Yume Lab",
         listOf(
             "This tour walks through everything, one step at a time. Swipe to turn the page, use Next and Back, or jump with the dots below.",
             "Every gesture, button and default you meet here can be changed in Settings: the last step shows where.",
@@ -260,7 +262,7 @@ private val TUTORIAL = listOf(
     TutorialStep(
         Glyph.Share, "15 · Save and share",
         listOf(
-            "Yume saves as you go; nothing to remember. If the app is closed suddenly, it recovers your work.",
+            "Yume Lab saves as you go; nothing to remember. If the app is closed suddenly, it recovers your work.",
             "Actions → Export: PNG, JPEG, WebP, PDF, OpenRaster (layers for other apps) or a timelapse video of your painting, with a progress bar while it works.",
             "Back up a project from its card menu; bring it back with Import… in the gallery."
         )

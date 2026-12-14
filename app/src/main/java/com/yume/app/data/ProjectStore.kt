@@ -404,23 +404,39 @@ class ProjectStore(private val context: Context) {
     fun openOutput(uri: Uri): java.io.OutputStream? = context.contentResolver.openOutputStream(uri)
     fun openInput(uri: Uri): java.io.InputStream? = context.contentResolver.openInputStream(uri)
 
-    /** Zips a project folder (it must not be open in the editor). */
-    fun backupProject(id: String, out: java.io.OutputStream): Boolean = Exporter.backup(projectDir(id), out)
+    /**
+     * Packs a project folder as a `.yume` file ([YumeFile]). The folder must
+     * be saved and not changing: closed, or written by the editor's save that
+     * holds its save lock around this. Synchronized with [saveHistory], so an
+     * undo history still being written after a close is never packed half done.
+     */
+    @Synchronized
+    fun backupProject(id: String, out: java.io.OutputStream, extra: Map<String, ByteArray> = emptyMap()): Boolean =
+        Exporter.backup(projectDir(id), out, extra)
 
-    /** Restores a backup as a new project; returns its id, or null for a bad file. */
-    fun restoreProject(input: java.io.InputStream): String? {
+    /**
+     * Unpacks a `.yume` file (or an older backup zip) as a new project; returns
+     * its id, or null for a bad file. [suffix] is added to its name (a restored
+     * backup says so; an opened `.yume` keeps its name).
+     */
+    fun restoreProject(input: java.io.InputStream, suffix: String = " (restored)"): String? {
         val id = UUID.randomUUID().toString()
         val dir = projectDir(id)
         if (!Exporter.restore(input, dir)) return null
         runCatching {
             val m = File(dir, "manifest.json")
             val json = JSONObject(m.readText())
-            json.put("name", json.optString("name", "Untitled") + " (restored)")
+            json.put("name", json.optString("name", "Untitled") + suffix)
             json.put("updatedAt", System.currentTimeMillis())
             m.writeText(json.toString())
         }
         return id
     }
+
+    /** The project's name as its manifest gives it (after an import). */
+    fun projectName(id: String): String? = runCatching {
+        JSONObject(File(projectDir(id), "manifest.json").readText()).optString("name").ifBlank { null }
+    }.getOrNull()
 
     fun activityManager(): android.app.ActivityManager? =
         context.getSystemService(android.app.ActivityManager::class.java)

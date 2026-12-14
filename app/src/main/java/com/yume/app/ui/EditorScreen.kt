@@ -99,6 +99,8 @@ fun EditorScreen(
 
     val state by session.uiState.collectAsStateWithLifecycle()
     var panel by remember { mutableStateOf<PanelId?>(null) }
+    /** Toolbar tools that do not fit its width: they wait under More. */
+    var overflowTools by remember { mutableStateOf<List<Tool>>(emptyList()) }
     var renaming by remember { mutableStateOf(false) }
     // Window x of the button that opened the current panel: panels grow out of
     // their own button and return to it.
@@ -222,6 +224,7 @@ fun EditorScreen(
                     activePanel = panel,
                     onExit = onExit,
                     onRename = { renaming = true },
+                    onOverflow = { overflowTools = it },
                     onTool = { tool, panelId ->
                         // First tap selects the tool; a tap on the tool that is
                         // already selected opens (or closes) its settings.
@@ -346,6 +349,7 @@ fun EditorScreen(
                                         panel = null
                                     },
                                     hasReference = reference != null,
+                                    overflowTools = overflowTools,
                                     onPickTool = { t ->
                                         // Like the toolbar: a hidden tool is chosen with
                                         // one tap, and a second tap opens its settings.
@@ -366,6 +370,7 @@ fun EditorScreen(
                         activePanel = panel,
                         onExit = onExit,
                         onRename = { renaming = true },
+                        onOverflow = { overflowTools = it },
                         onTool = { tool, panelId ->
                             // First tap selects the tool; a tap on the tool that is
                             // already selected opens (or closes) its settings.
@@ -728,10 +733,11 @@ private fun PanelHost(
     onReference: () -> Unit = {},
     hasReference: Boolean = false,
     onExportDialog: () -> Unit = {},
+    overflowTools: List<Tool> = emptyList(),
     onPickTool: (Tool) -> Unit = {}
 ) {
     when (panel) {
-        PanelId.MoreTools -> MoreToolsPanel(state, onPickTool, onClose)
+        PanelId.MoreTools -> MoreToolsPanel(state, overflowTools, onPickTool, onClose)
         PanelId.Layers -> LayersPanel(state, session, onClose)
         PanelId.Brush -> BrushPanel(state, session, onClose)
         PanelId.Color -> ColorPanel(state, session, onClose)
@@ -773,6 +779,8 @@ private fun EditorTopBar(
     activePanel: PanelId?,
     onExit: () -> Unit,
     onRename: () -> Unit,
+    /** The tools that do not fit the bar's width right now (shown under More). */
+    onOverflow: (List<Tool>) -> Unit = {},
     onTool: (Tool, PanelId?) -> Unit,
     onPanel: (PanelId) -> Unit,
     onAnchor: (Float) -> Unit = {},
@@ -823,15 +831,26 @@ private fun EditorTopBar(
                 onAnchor = onAnchor
             )
     }
-    var toolButton by remember { mutableStateOf<androidx.compose.ui.unit.Dp?>(null) }
+    // The width the tools pill may take, measured as the bar lays out (null:
+    // no limit, the tools keep their full size).
+    var toolRoom by remember { mutableStateOf<androidx.compose.ui.unit.Dp?>(null) }
     val toolsPill: @Composable (Modifier) -> Unit = { modifier ->
             // The order and the hidden tools are the user's (Settings, Layout).
-            val tb = toolButton
-            // Hidden tools stay one tap away behind More, which wears the
-            // hidden tool's icon while that tool is in use.
+            val room = toolRoom
             val hidden = com.yume.app.data.Customization.hiddenTools
-            val more = if (hidden.isEmpty()) emptyList() else {
-                val inUse = state.tool in hidden
+            val visible = com.yume.app.data.Customization.visibleTools
+            // Tools that do not fit even at the smallest button size move
+            // into More, from the end of the user's order.
+            val capacity = room?.let { capsuleCapacity(it) } ?: Int.MAX_VALUE
+            val fits = visible.size + (if (hidden.isEmpty()) 0 else 1) <= capacity
+            val shownTools = if (fits) visible else visible.take((capacity - 1).coerceAtLeast(1))
+            val overflow = visible.drop(shownTools.size)
+            androidx.compose.runtime.SideEffect { onOverflow(overflow) }
+            // Hidden and overflowing tools stay one tap away behind More,
+            // which wears that tool's icon while it is in use.
+            val behindMore = hidden + overflow
+            val more = if (behindMore.isEmpty()) emptyList() else {
+                val inUse = state.tool in behindMore
                 listOf(
                     CapsuleItem(
                         if (inUse) toolChrome(state.tool).first else Glyph.More,
@@ -842,13 +861,13 @@ private fun EditorTopBar(
                 )
             }
             GlassToolCapsule(
-                com.yume.app.data.Customization.visibleTools.map { t ->
+                shownTools.map { t ->
                     val (glyph, label, toolPanel) = toolChrome(t)
                     CapsuleItem(glyph, label, selected = state.tool == t) { onTool(t, toolPanel) }
                 } + more,
                 onAnchor = onAnchor,
                 modifier = modifier,
-                button = tb ?: 44.dp
+                button = room?.let { capsuleButtonFor(it, shownTools.size + more.size) } ?: 44.dp
             )
     }
     val rightPill: @Composable () -> Unit = {
@@ -904,7 +923,7 @@ private fun EditorTopBar(
         if (part == BarPart.Tools) {
             // Phone: the tools alone, fitted to the width, at the bottom.
             if (toolsShown) {
-                toolButton = capsuleButtonFor(barWidth, com.yume.app.data.Customization.toolButtons)
+                toolRoom = barWidth
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     pill(com.yume.app.data.Customization.Pill.Tools)
                 }
@@ -917,10 +936,12 @@ private fun EditorTopBar(
             val density = LocalDensity.current
             val others = remember { androidx.compose.runtime.mutableStateMapOf<com.yume.app.data.Customization.Pill, Int>() }
             val shown = left + center + right
-            toolButton = if (maxWidth >= TOOLBAR_ONE_ROW_MIN || !toolsShown) null else {
+            // The room is measured on wide screens too: a long tool list
+            // shrinks its buttons, then sends the rest to More.
+            toolRoom = if (!toolsShown) null else {
                 val othersDp = with(density) { others.filterKeys { it != com.yume.app.data.Customization.Pill.Tools && it in shown }.values.sum().toDp() }
                 val gaps = 10.dp * (shown.size - 1).coerceAtLeast(0)
-                capsuleButtonFor(barWidth - othersDp - gaps - 16.dp, com.yume.app.data.Customization.toolButtons)
+                barWidth - othersDp - gaps - 16.dp
             }
             @Composable
             fun measured(p: com.yume.app.data.Customization.Pill) {
@@ -956,13 +977,13 @@ private fun EditorTopBar(
                 }
                 if (part == BarPart.All && toolsShown) {
                     // On its own row the tools shrink to fit the width, so
-                    // none is cut off at the edge (it still scrolls if even
-                    // the smallest buttons cannot fit).
-                    toolButton = capsuleButtonFor(barWidth, com.yume.app.data.Customization.toolButtons)
+                    // none is cut off at the edge; what does not fit even
+                    // then moves into More.
+                    toolRoom = barWidth
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         pill(com.yume.app.data.Customization.Pill.Tools)
                     }
-                } else toolButton = null
+                } else toolRoom = null
             }
         }
     }
@@ -1149,10 +1170,13 @@ private fun TransformBar(
 
 /** The tools hidden from the toolbar (Settings, Layout), one tap away. */
 @Composable
-private fun MoreToolsPanel(state: EditorUiState, onPick: (Tool) -> Unit, onClose: () -> Unit) {
+private fun MoreToolsPanel(state: EditorUiState, overflow: List<Tool>, onPick: (Tool) -> Unit, onClose: () -> Unit) {
     PanelCard(Modifier.width(260.dp)) {
         PanelHeader("More tools", onClose)
-        val tools = com.yume.app.data.Customization.toolOrder.filter { it in com.yume.app.data.Customization.hiddenTools }
+        // The tools that do not fit the bar, then the ones hidden in Settings.
+        val hidden = com.yume.app.data.Customization.hiddenTools
+        val tools = overflow.filter { it !in hidden } +
+            com.yume.app.data.Customization.toolOrder.filter { it in hidden }
         for (t in tools) {
             val (glyph, label, toolPanel) = toolChrome(t)
             val inUse = state.tool == t
@@ -1166,7 +1190,8 @@ private fun MoreToolsPanel(state: EditorUiState, onPick: (Tool) -> Unit, onClose
             ) { onPick(t) }
         }
         Text(
-            "Show or hide tools in Settings, Layout.",
+            if (overflow.isNotEmpty()) "Tools that do not fit the bar wait here. Show or hide tools in Settings, Layout."
+            else "Show or hide tools in Settings, Layout.",
             style = MaterialTheme.typography.bodySmall,
             color = YumeColors.textDim,
             modifier = Modifier.padding(start = 8.dp, top = 4.dp)
@@ -1193,4 +1218,5 @@ internal fun toolChrome(t: Tool): Triple<Glyph, String, PanelId?> = when (t) {
     Tool.Liquify -> Triple(Glyph.Liquify, "Liquify", PanelId.Liquify)
     Tool.Clone -> Triple(Glyph.Clone, "Clone", PanelId.Clone)
     Tool.Text -> Triple(Glyph.Text, "Text", null)
+    Tool.Picker -> Triple(Glyph.Droplet, "Colour picker", null)
 }

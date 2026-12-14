@@ -178,14 +178,17 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
     }
     var backupTarget by remember { mutableStateOf<ProjectMeta?>(null) }
     val backupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(com.yume.app.data.YumeFile.PICKER_MIME)
     ) { uri ->
         val meta = backupTarget
         if (uri != null && meta != null) scope.launch {
+            galleryNote = "Exporting…"
             val ok = withContext(Dispatchers.IO) {
+                // Just closed: its last save may still be writing.
+                store.awaitSaved(meta.id)
                 runCatching { store.openOutput(uri)?.use { store.backupProject(meta.id, it) } ?: false }.getOrDefault(false)
             }
-            galleryNote = if (ok) "Backed up “${meta.name}”" else "Backup failed"
+            galleryNote = if (ok) "Exported “${meta.name}” as .yume" else "Export failed"
         }
     }
     LaunchedEffect(galleryNote) {
@@ -195,11 +198,15 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
         }
     }
     val restoreContext = androidx.compose.ui.platform.LocalContext.current
-    val restoreLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) scope.launch {
-            galleryNote = "Importing…"
+    /**
+     * Brings a file in: a Photoshop document becomes a new artwork, a `.yume`
+     * file (or an older backup zip) the project it holds. [openAfter]: open it
+     * right away (Open .yume, a file handed over by a file manager).
+     */
+    fun importFile(uri: android.net.Uri, openAfter: Boolean) {
+        scope.launch {
+            galleryNote = if (openAfter) "Opening…" else "Importing…"
+            var opened: String? = null
             // A Photoshop document becomes a new artwork; anything else is
             // read as a Yume backup.
             val note = withContext(Dispatchers.IO) {
@@ -215,14 +222,25 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                         try {
                             val id = com.yume.app.data.Psd.importAsProject(store, tmp, title)
                             withContext(Dispatchers.Main) { fileNew(id) }
+                            opened = id
                             "Opened “$title”"
                         } catch (e: com.yume.app.data.PsdException) {
                             e.message ?: "That PSD could not be opened"
                         }
                     } else {
-                        val id = runCatching { tmp.inputStream().use { store.restoreProject(it) } }.getOrNull()
+                        // An older backup (.zip) says it was restored; a .yume
+                        // file opens under its own name.
+                        val isBackup = displayName(restoreContext, uri)?.endsWith(".zip", ignoreCase = true) == true
+                        val id = runCatching {
+                            tmp.inputStream().use { store.restoreProject(it, if (isBackup) " (restored)" else "") }
+                        }.getOrNull()
                         if (id != null) withContext(Dispatchers.Main) { fileNew(id) }
-                        if (id != null) "Project restored" else "That file is not a Yume backup or a PSD"
+                        opened = id
+                        when {
+                            id == null -> "That file is not a Yume Lab project (.yume) or a PSD"
+                            isBackup -> "Project restored"
+                            else -> "Opened “${store.projectName(id) ?: "project"}”"
+                        }
                     }
                 } finally {
                     tmp.delete()
@@ -230,6 +248,22 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
             }
             galleryNote = note
             refresh++
+            val id = opened
+            if (openAfter && id != null) onOpenProject(id)
+        }
+    }
+    val restoreLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) importFile(uri, openAfter = false) }
+    val openYumeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) importFile(uri, openAfter = true) }
+    // A .yume file opened from a file manager (or shared to Yume Lab).
+    val incoming = IncomingFile.uri
+    LaunchedEffect(incoming) {
+        if (incoming != null) {
+            IncomingFile.uri = null
+            importFile(incoming, openAfter = true)
         }
     }
 
@@ -481,13 +515,7 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                         if (currentFolder != null) {
                             FolderTitle(currentFolder.name, compact = true, highlight = drag.overBack, onBackBounds = { backBounds = it }) { openFolder = null }
                         } else {
-                            androidx.compose.foundation.Image(
-                                bitmap = androidx.compose.ui.graphics.ImageBitmap.imageResource(com.yume.app.R.drawable.yume_banner),
-                                contentDescription = "Yume",
-                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
-                                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                                modifier = Modifier.height(30.dp)
-                            )
+                            AppTitle(30.dp)
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -503,12 +531,18 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     PressableRow(onClick = { GuideHost.open = true }) {
                         Text("Guide", style = MaterialTheme.typography.labelLarge, color = YumeColors.textDim)
                     }
                     PressableRow(onClick = { SettingsHost.open = true }) {
                         Text("Settings", style = MaterialTheme.typography.labelLarge, color = YumeColors.textDim)
+                    }
+                    PressableRow(onClick = { openYumeLauncher.launch(YUME_TYPES) }) {
+                        Text("Open .yume", style = MaterialTheme.typography.labelLarge, color = YumeColors.textDim)
                     }
                     PressableRow(onClick = { restoreLauncher.launch(IMPORT_TYPES) }) {
                         Text("Import…", style = MaterialTheme.typography.labelLarge, color = YumeColors.textDim)
@@ -523,14 +557,7 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                     if (currentFolder != null) {
                         FolderTitle(currentFolder.name, compact = false, highlight = drag.overBack, onBackBounds = { backBounds = it }) { openFolder = null }
                     } else {
-                        androidx.compose.foundation.Image(
-                            bitmap = androidx.compose.ui.graphics.ImageBitmap.imageResource(com.yume.app.R.drawable.yume_banner),
-                            contentDescription = "Yume",
-                            // Pixel letters: scale without smoothing so the cells stay crisp.
-                            filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                            modifier = Modifier.height(40.dp)
-                        )
+                        AppTitle(40.dp)
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -539,43 +566,55 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                         color = YumeColors.textDim
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                PressableRow(onClick = { GuideHost.open = true }) {
-                    Text(
-                        text = "Guide",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = YumeColors.textDim
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                PressableRow(onClick = { SettingsHost.open = true }) {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = YumeColors.textDim
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                PressableRow(onClick = { restoreLauncher.launch(IMPORT_TYPES) }) {
-                    Text(
-                        text = "Import…",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = YumeColors.textDim
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                if (openFolder == null) {
-                    PressableRow(onClick = { newFolder = true }) {
-                        GlyphIcon(Glyph.Folder, YumeColors.textDim, size = 16.dp)
-                        Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(16.dp))
+                // The smaller buttons wrap onto a second line where the row is
+                // short of room (a tablet in portrait), so New canvas stays whole.
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PressableRow(onClick = { GuideHost.open = true }) {
                         Text(
-                            text = "New folder",
+                            text = "Guide",
                             style = MaterialTheme.typography.labelLarge,
                             color = YumeColors.textDim
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    PressableRow(onClick = { SettingsHost.open = true }) {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = YumeColors.textDim
+                        )
+                    }
+                    PressableRow(onClick = { openYumeLauncher.launch(YUME_TYPES) }) {
+                        Text(
+                            text = "Open .yume",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = YumeColors.textDim
+                        )
+                    }
+                    PressableRow(onClick = { restoreLauncher.launch(IMPORT_TYPES) }) {
+                        Text(
+                            text = "Import…",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = YumeColors.textDim
+                        )
+                    }
+                    if (openFolder == null) {
+                        PressableRow(onClick = { newFolder = true }) {
+                            GlyphIcon(Glyph.Folder, YumeColors.textDim, size = 16.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "New folder",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = YumeColors.textDim
+                            )
+                        }
+                    }
                 }
+                Spacer(Modifier.width(10.dp))
                 PressableRow(onClick = { showNewDialog = true }) {
                     GlyphIcon(Glyph.Plus, YumeColors.text, size = 16.dp)
                     Spacer(Modifier.width(8.dp))
@@ -646,10 +685,10 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                     menuTarget = null
                     renameTarget = meta
                 }
-                MenuRow(Glyph.Save, "Back up…") {
+                MenuRow(Glyph.Save, "Export .yume…") {
                     menuTarget = null
                     backupTarget = meta
-                    backupLauncher.launch(meta.name.replace(Regex("[^A-Za-z0-9 _-]"), "").ifBlank { "Yume" } + ".yume.zip")
+                    backupLauncher.launch(meta.name.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifBlank { "Yume" } + "." + com.yume.app.data.YumeFile.EXT)
                 }
                 MenuRow(Glyph.Folder, "Move to folder…") {
                     menuTarget = null
@@ -1466,9 +1505,42 @@ private object GalleryEdge {
     }
 }
 
-/** What Import… offers: Yume backups and Photoshop documents. */
+/** The gallery's title: the pixel-letter banner, then "Lab". */
+@Composable
+private fun AppTitle(height: androidx.compose.ui.unit.Dp) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        androidx.compose.foundation.Image(
+            bitmap = androidx.compose.ui.graphics.ImageBitmap.imageResource(com.yume.app.R.drawable.yume_banner),
+            contentDescription = "Yume Lab",
+            // Pixel letters: scale without smoothing so the cells stay crisp.
+            filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            modifier = Modifier.height(height)
+        )
+        Spacer(Modifier.width(height / 4))
+        Text(
+            "Lab",
+            style = if (height >= 40.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+            color = YumeColors.textDim
+        )
+    }
+}
+
+/**
+ * What Open .yume offers. A `.yume` file has no registered type on most
+ * devices (it shows as octet-stream, or as nothing at all), so every file is
+ * offered and the file itself is checked.
+ */
+private val YUME_TYPES = arrayOf("*/*")
+
+/** A file handed to Yume Lab from outside (a file manager's Open with). */
+object IncomingFile {
+    var uri by mutableStateOf<android.net.Uri?>(null)
+}
+
+/** What Import… offers: Yume Lab projects (and older backups) and Photoshop documents. */
 private val IMPORT_TYPES = arrayOf(
-    "application/zip", "application/octet-stream", "image/vnd.adobe.photoshop",
+    com.yume.app.data.YumeFile.MIME, "application/zip", "application/octet-stream", "image/vnd.adobe.photoshop",
     "application/x-photoshop", "image/x-photoshop", "application/photoshop", "image/psd", "application/psd"
 )
 
