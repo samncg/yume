@@ -4075,6 +4075,9 @@ object YumeHarness {
                 engine.setSelection(selection)
                 engine.compositeAll()
 
+                // A 3D scene: figures posed by hand, and lights of their own.
+                engine.scene3d = Scene3DHarness.sample()
+
                 // Save as the editor does, until every step is on disk.
                 val steps = session.history.totalCount
                 var hist: com.yume.app.engine.PersistedHistory? = null
@@ -4177,7 +4180,7 @@ object YumeHarness {
                 val r = restored?.let { reopen(it) }
                 val layersOrig = state(eo)
                 val layersBack = r?.let { state(it.first) }
-                val propsSame = r != null && props(eo) == props(r.first)
+                val propsSame = r != null && props(eo) == props(r.first) && r.first.scene3d == Scene3DHarness.sample()
                 val histO = ps.loadHistory(project.id, ps.historyStamp(project.id))
                 val histR = restored?.let { ps.loadHistory(it, ps.historyStamp(it)) }
                 val histSame = histO != null && histR != null &&
@@ -9211,237 +9214,17 @@ object YumeHarness {
      * brick). Guide and pattern settings survive a save.
      */
     private fun scoreScene3D(app: YumeApp): String {
-        val out = StringBuilder()
-        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
         val oldS = TileStoreConfig.useSparseLayers
         TileStoreConfig.useSparseLayers = true
-        try {
-            val R = com.yume.app.engine.Scene3DRenderer
-            val S = com.yume.app.engine.Scene3D
-            val cube = S.create(com.yume.app.engine.Shape3D.Cube).copy(color = 0xFFC0C0C0.toInt())
-            val base = com.yume.app.engine.Scene3D(objects = listOf(cube), grid = false, horizon = false, visible = true, lightTurn = 200f, targetY = 0.3f, distance = 3f)
-            val w = 400
-            val h = 300
-            val r = R.render(base, w, h)
-            fun at(x: Float, y: Float, z: Float): Int {
-                val q = R.project(base, x, y, z, w, h) ?: return -1
-                return q[1].toInt().coerceIn(0, h - 1) * w + q[0].toInt().coerceIn(0, w - 1)
-            }
-            val px = IntArray(w * h).also { r.bitmap.getPixels(it, 0, w, 0, 0, w, h) }
-            val mid = at(0f, 0.3f, 0f)
-            val drawn = mid >= 0 && (px[mid] ushr 24) == 255 && r.ids[mid] == (1 shl 8)
-            // Lit from above: the top face is brighter than the side towards the camera.
-            fun lum(i: Int) = ((px[i] shr 16) and 255) + ((px[i] shr 8) and 255) + (px[i] and 255)
-            val top = at(0.05f, 0.6f, 0.05f)
-            val front = at(0.0f, 0.3f, 0.3f)
-            val shaded = top >= 0 && front >= 0 && r.ids[top] != 0 && r.ids[front] != 0 && lum(top) > lum(front) + 30
-            // The light comes from behind: the shadow falls towards the camera, beside the cube.
-            val sh = at(0.2f, 0f, 0.52f)
-            val shadowOk = sh >= 0 && r.ids[sh] == 0 && (px[sh] ushr 24) in 60..120
-            val r2 = R.render(base.copy(shadows = false), w, h)
-            val noShadow = (r2.bitmap.getPixel(sh % w, sh / w) ushr 24) == 0
-            out.append("scene3d render: cube drawn ${pass(drawn)}, lit from above ${pass(shaded)} (${if (top >= 0) lum(top) else -1} > ${if (front >= 0) lum(front) else -1}), " +
-                "shadow ${pass(shadowOk)} (alpha ${if (sh >= 0) px[sh] ushr 24 else -1}), no shadow when off ${pass(noShadow)}\n")
-            // Ground hits and projection agree.
-            val q = R.project(base, 1.2f, 0f, -0.7f, w, h)
-            val g = if (q == null) null else R.groundAt(base, q[0] / w, q[1] / h, w, h)
-            val ground = g != null && kotlin.math.abs(g[0] - 1.2f) < 0.02f && kotlin.math.abs(g[1] + 0.7f) < 0.02f
-            // Poses move the hands where they should go.
-            fun handY(pose: String): Float {
-                val m = com.yume.app.engine.Body.jointMatrices(com.yume.app.engine.Poses.named(pose))
-                val o = FloatArray(3)
-                m[com.yume.app.engine.Joint.HandL.ordinal].point(0f, -0.08f, 0f, o)
-                return o[1]
-            }
-            val poses = handY("Stand") in 0.6f..1.0f && handY("T-pose") > 1.3f && handY("Jump") > 1.8f
-            // The scene survives a save, poses and all.
-            val sc = base.copy(objects = listOf(cube, S.create(com.yume.app.engine.Shape3D.Figure).copy(pose = com.yume.app.engine.Poses.named("Walk"), x = 1f, turn = 30f)))
-            val back = S.fromJson(org.json.JSONObject(sc.toJson().toString()))
-            val saved = back == sc
-            out.append("scene3d: ground hit ${pass(ground)}, poses ${pass(poses)} (stand ${handY("Stand")}, T ${handY("T-pose")}, jump ${handY("Jump")}), saved ${pass(saved)}\n")
-            // In a document: added, drawn over the canvas, placed on a layer, undone.
-            val dw = 600
-            val dh = 450
-            val e = DrawingEngine(dw, dh)
-            e.backgroundColor = BG
-            e.newLayer("BG")
-            val s = DrawingSession("s3d", "S", e, History())
-            identityView(s, dw, dh)
-            s.runCommands()
-            s.addSceneObject(com.yume.app.engine.Shape3D.Figure); s.runCommands()
-            val added = e.scene3d.objects.size == 1 && e.scene3d.visible
-            val t0 = android.os.SystemClock.elapsedRealtime()
-            val overlay = s.scene3dOverlay()
-            val ms = android.os.SystemClock.elapsedRealtime() - t0
-            val layers0 = e.layers.size
-            s.placeSceneOnLayer(); s.runCommands(); s.runCommands()
-            val placed = e.layers.size == layers0 + 1 && e.layers.any { it.name == "3D render" }
-            var inked = 0
-            e.compositeAll()
-            for (yy in 0 until dh step 6) for (xx in 0 until dw step 6) if (e.compositePixel(xx, yy) != BG) inked++
-            s.undo(); s.runCommands()
-            val undone = e.layers.size == layers0
-            val e2 = DrawingEngine(dw, dh)
-            e2.loadExtras(e.extrasJson())
-            val kept = e2.scene3d == e.scene3d
-            out.append("scene3d doc: added ${pass(added)}, overlay ${pass(overlay != null)} (${ms} ms at ${overlay?.width}x${overlay?.height}), " +
-                "placed on a layer ${pass(placed && inked > 20)} ($inked), undo ${pass(undone)}, saved with the document ${pass(kept)}\n")
-            // Touches: drag an object, orbit on empty space, pose a body part.
-            s.setSceneEditing(true); s.runCommands()
-            s.addSceneObject(com.yume.app.engine.Shape3D.Cube); s.runCommands()
-            s.scene3dOverlay()
-            fun drag(x0: Float, y0: Float, x1: Float, y1: Float) {
-                s.pushInput(InputEvent.Down(0, x0, y0, 1f, 0f, false, false))
-                for (k in 1..6) {
-                    val t = k / 6f
-                    s.pushInput(InputEvent.Move(0, floatArrayOf(x0 + (x1 - x0) * t), floatArrayOf(y0 + (y1 - y0) * t), floatArrayOf(1f), 0f))
-                }
-                s.pushInput(InputEvent.Up(0))
-                s.runInput(); s.runCommands()
-                s.scene3dOverlay()
-            }
-            val c1 = e.scene3d.objects[1]
-            val cq = R.project(e.scene3d, c1.x, c1.sy / 2f, c1.z, dw, dh)
-            if (cq != null) drag(cq[0], cq[1], cq[0] + 60f, cq[1] + 20f)
-            val c2 = e.scene3d.objects[1]
-            val moved = cq != null && kotlin.math.hypot(c2.x - c1.x, c2.z - c1.z) > 0.1f && c2.y == c1.y
-            val yaw0 = e.scene3d.yaw
-            drag(15f, 15f, 115f, 15f)
-            val orbited = kotlin.math.abs(e.scene3d.yaw - yaw0) > 10f
-            // Pose: find the right forearm on a fresh render, then drag it upwards.
-            s.setScenePoseMode(true); s.runCommands()
-            s.selectSceneObject(0); s.runCommands()
-            val rr = R.render(e.scene3d, dw, dh)
-            val want = (1 shl 8) or (com.yume.app.engine.Joint.ElbowR.ordinal + 1)
-            var hit = -1
-            for (i in rr.ids.indices) if (rr.ids[i] == want) { hit = i; break }
-            val bend0 = e.scene3d.objects[0].pose!![com.yume.app.engine.Joint.ElbowR.ordinal * com.yume.app.engine.Joint.PER]
-            if (hit >= 0) drag((hit % dw).toFloat(), (hit / dw).toFloat(), (hit % dw).toFloat(), (hit / dw) - 80f)
-            val bend1 = e.scene3d.objects[0].pose!![com.yume.app.engine.Joint.ElbowR.ordinal * com.yume.app.engine.Joint.PER]
-            val posed = hit >= 0 && bend1 > bend0 + 20f
-            // A touch that turns into two fingers leaves the scene as it was.
-            val before = e.scene3d
-            s.pushInput(InputEvent.Down(0, 15f, 15f, 1f, 0f, false, false))
-            s.pushInput(InputEvent.Move(0, floatArrayOf(90f), floatArrayOf(15f), floatArrayOf(1f), 0f))
-            s.pushInput(InputEvent.CancelStroke)
-            s.runInput(); s.runCommands()
-            val cancelled = e.scene3d == before
-            out.append("scene3d touches: move ${pass(moved)}, orbit ${pass(orbited)}, pose ${pass(posed)} (${bend0} -> ${bend1}), two fingers put it back ${pass(cancelled)}\n")
-            // The handles: turn the cube by its ring, lift it by its arrow, delete it by its button.
-            s.setScenePoseMode(false); s.runCommands()
-            s.selectSceneObject(1); s.runCommands()
-            s.scene3dOverlay()
-            fun gz() = com.yume.app.engine.Scene3DRenderer.gizmo(e.scene3d, 1, -1, s.sceneOverlaySize().first, s.sceneOverlaySize().second)
-            val f = dw.toFloat() / s.sceneOverlaySize().first
-            val g1 = gz()
-            var turnedOk = false
-            var liftedOk = false
-            var deletedOk = false
-            if (g1 != null) {
-                val ring = g1.rings[0]
-                val turn0 = e.scene3d.objects[1].turn
-                s.pushInput(InputEvent.Down(0, ring[0] * f, ring[1] * f, 1f, 0f, false, false))
-                for (k in 1..8) s.pushInput(InputEvent.Move(0, floatArrayOf(ring[k * 2] * f), floatArrayOf(ring[k * 2 + 1] * f), floatArrayOf(1f), 0f))
-                s.pushInput(InputEvent.Up(0))
-                s.runInput(); s.runCommands(); s.scene3dOverlay()
-                val dTurn = kotlin.math.abs(e.scene3d.objects[1].turn - turn0)
-                turnedOk = dTurn in 30f..60f
-                out.append("scene3d ring: turned ${dTurn.toInt()} degrees for an eighth of the ring\n")
-                val g2 = gz()!!
-                val l = g2.lift!!
-                val y0 = e.scene3d.objects[1].y
-                s.pushInput(InputEvent.Down(0, l[2] * f, l[3] * f, 1f, 0f, false, false))
-                for (k in 1..4) s.pushInput(InputEvent.Move(0, floatArrayOf(l[2] * f), floatArrayOf(l[3] * f - 12f * k), floatArrayOf(1f), 0f))
-                s.pushInput(InputEvent.Up(0))
-                s.runInput(); s.runCommands(); s.scene3dOverlay()
-                liftedOk = e.scene3d.objects[1].y > y0 + 0.05f
-                val g3 = gz()!!
-                val t = g3.trash!!
-                val count = e.scene3d.objects.size
-                s.pushInput(InputEvent.Down(0, t[0] * f, t[1] * f, 1f, 0f, false, false))
-                s.pushInput(InputEvent.Up(0))
-                s.runInput(); s.runCommands()
-                deletedOk = e.scene3d.objects.size == count - 1
-            }
-            // Its own undo: the delete, the lift and the turn come back one by one; the view is left alone.
-            val yawNow = e.scene3d.yaw
-            s.undo(); s.runCommands()
-            val undoDelete = e.scene3d.objects.size == 2
-            s.undo(); s.runCommands()
-            val undoLift = e.scene3d.objects.getOrNull(1)?.y == 0f
-            s.redo(); s.runCommands()
-            val redoLift = (e.scene3d.objects.getOrNull(1)?.y ?: 0f) > 0.05f
-            val viewKept = e.scene3d.yaw == yawNow
-            // A slider dragged is one step.
-            s.publishIfNeeded()
-            for (k in 1..5) { s.updateSceneObject(1) { it.copy(sx = 0.6f + k * 0.05f) } }
-            s.runCommands()
-            s.undo(); s.runCommands()
-            val oneStep = kotlin.math.abs(e.scene3d.objects[1].sx - 0.6f) < 1e-4f
-            // Orbiting is not a step.
-            s.publishIfNeeded()
-            val before3 = s.uiState.value.sceneCanRedo
-            s.pushInput(InputEvent.Down(0, 10f, 10f, 1f, 0f, false, false))
-            s.pushInput(InputEvent.Move(0, floatArrayOf(90f), floatArrayOf(10f), floatArrayOf(1f), 0f))
-            s.pushInput(InputEvent.Up(0))
-            s.runInput(); s.runCommands(); s.publishIfNeeded()
-            val orbitFree = s.uiState.value.sceneCanRedo == before3
-            out.append("scene3d handles: ring turns ${pass(turnedOk)}, arrow lifts ${pass(liftedOk)}, delete button ${pass(deletedOk)}; " +
-                "3D undo: delete ${pass(undoDelete)}, lift ${pass(undoLift)}, redo ${pass(redoLift)}, view kept ${pass(viewKept)}, " +
-                "a slider drag is one step ${pass(oneStep)}, orbiting is not a step ${pass(orbitFree)}\n")
-            // Painting keeps its own undo: a stroke, then 3D changes, then undo with the panel open and closed.
-            s.setSceneEditing(false); s.runCommands()
-            s.chooseTool(Tool.Brush); s.runCommands()
-            s.presets = com.yume.app.engine.BrushLibrary.defaults
-            val pen3 = s.presets.first { it.id == "technical-pen" }
-            pick(s, pen3, pen3.category)
-            s.setBrushSize(14f); s.runCommands()
-            s.pushInput(InputEvent.Down(0, 300f, 400f, 1f, 0f, false, false))
-            s.pushInput(InputEvent.Move(0, floatArrayOf(340f), floatArrayOf(400f), floatArrayOf(1f), 0f))
-            s.pushInput(InputEvent.Up(0))
-            s.runInput(); s.runCommands()
-            fun stroke(): Boolean { e.compositeAll(); return ((e.compositePixel(320, 400) shr 16) and 255) < 128 }
-            val painted = stroke()
-            s.setSceneEditing(true); s.runCommands()
-            s.addSceneObject(com.yume.app.engine.Shape3D.Cone); s.runCommands()
-            val n3 = e.scene3d.objects.size
-            s.undo(); s.runCommands()
-            val sceneUndone = e.scene3d.objects.size == n3 - 1 && stroke()
-            s.setSceneEditing(false); s.runCommands()
-            s.undo(); s.runCommands()
-            val paintUndone = !stroke() && e.scene3d.objects.size == n3 - 1
-            out.append("scene3d undo stays apart: stroke kept while the 3D panel undoes ${pass(painted && sceneUndone)}, " +
-                "painting undo after closing it ${pass(paintUndone)}\n")
-            // The figure, for a look: standing and walking.
-            run {
-                val look = com.yume.app.engine.Scene3D(
-                    objects = listOf(
-                        S.create(com.yume.app.engine.Shape3D.Figure, -0.5f, 0f).copy(turn = 0f),
-                        S.create(com.yume.app.engine.Shape3D.Figure, 0.5f, 0f).copy(turn = -30f, pose = com.yume.app.engine.Poses.named("Walk"))
-                    ),
-                    yaw = 15f, pitch = 5f, distance = 3.4f, targetY = 0.9f, visible = true
-                )
-                val pic = R.render(look, 900, 900)
-                val file = java.io.File(app.filesDir, "figure.png")
-                file.outputStream().use { pic.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            }
-            // Speed of a full-size overlay with a figure and shapes.
-            val big = e.scene3d.copy(objects = e.scene3d.objects + S.create(com.yume.app.engine.Shape3D.Sphere, 1f, 1f) + S.create(com.yume.app.engine.Shape3D.Cylinder, -1f, 1f), grid = true, horizon = true)
-            val t1 = android.os.SystemClock.elapsedRealtime()
-            R.render(big, 1400, 1050)
-            val bigMs = android.os.SystemClock.elapsedRealtime() - t1
-            val t2 = android.os.SystemClock.elapsedRealtime()
-            R.render(big, 640, 480)
-            val smallMs = android.os.SystemClock.elapsedRealtime() - t2
-            out.append("scene3d speed: 1400 px ${bigMs} ms, 640 px (while dragging) ${smallMs} ms\n")
-            out.append(scoreTilt3D())
-        } catch (t: Throwable) {
-            out.append("scene3d: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
-            Log.e(TAG, "scene3d", t)
+        return try {
+            Scene3DHarness.score(app.filesDir, ::identityView) { s ->
+                s.presets = com.yume.app.engine.BrushLibrary.defaults
+                val pen = s.presets.first { it.id == "technical-pen" }
+                pick(s, pen, pen.category)
+            } + scoreTilt3D()
         } finally {
             TileStoreConfig.useSparseLayers = oldS
         }
-        return out.toString()
     }
 
     /** Bugs reported on the tablet, kept fixed: layers deleted under the timeline, the transform tool. */

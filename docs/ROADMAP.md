@@ -30,8 +30,9 @@ with those apps (November 2026). Unchecked items are not built yet.
       and re-thinned after drawing.
 - [ ] **Comic tools** (Clip Studio): panel borders, screentones, speech
       balloons and multi-page projects.
-- [ ] **3D**: posable 3D figures as drawing references (Clip Studio) and
-      painting on 3D models (Procreate).
+- [x] **3D figures**: posable sculpted figures, shapes and lights as drawing
+      references (Clip Studio).
+- [ ] **3D painting**: painting on 3D models (Procreate).
 
 ## From ibisPaint
 

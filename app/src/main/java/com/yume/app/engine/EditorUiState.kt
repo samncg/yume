@@ -82,12 +82,13 @@ data class EditorUiState(
     val rangeEnd: Int = -1,
     /** Frames have been copied and can be pasted. */
     val framesCopied: Int = 0,
-    /** The 3D scene, the object (and body part) selected in it, and whether touches pose (else move). */
+    /** The 3D scene, whether it is being worked on, and the object (and part of a figure) or light selected in it. */
     val scene3d: Scene3D = Scene3D(),
     val sceneSelected: Int = -1,
-    val sceneJoint: Int = -1,
-    val scenePoseMode: Boolean = false,
-    /** The 3D scene's own undo and redo (used while the 3D panel is open). */
+    val scenePart: Grab? = null,
+    val sceneLight: Int = -1,
+    val sceneEditing: Boolean = false,
+    /** The 3D scene's own undo and redo (used while it is being worked on). */
     val sceneCanUndo: Boolean = false,
     val sceneCanRedo: Boolean = false,
     /** The animation's sound file (in the document's folder), its name, and whether it is muted. */

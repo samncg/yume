@@ -237,11 +237,13 @@ class CanvasView(
         }
 
         // The colour picker tool: any touch samples (two fingers still pan).
-        if (session.tool == Tool.Picker) {
+        if (session.tool == Tool.Picker && !session.sceneTouch) {
             startPickTool(event.x, event.y, stylus)
             return
         }
         val target = when {
+            // The 3D scene: pen or finger, with none of a stroke's holds and filters.
+            session.sceneTouch -> Mode.Transform
             session.tool == Tool.Selection -> Mode.Selection
             session.tool == Tool.Transform -> Mode.Transform
             !stylus && !session.fingerPaint -> Mode.None

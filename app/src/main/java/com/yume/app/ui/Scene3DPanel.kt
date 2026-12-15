@@ -3,6 +3,8 @@ package com.yume.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,55 +18,95 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Accessibility
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChangeHistory
 import androidx.compose.material.icons.rounded.Circle
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Man
+import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Window
+import androidx.compose.material.icons.rounded.Woman
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.yume.app.engine.DrawingSession
 import com.yume.app.engine.EditorUiState
+import com.yume.app.engine.FigureBody
+import com.yume.app.engine.Grab
+import com.yume.app.engine.HandShape
 import com.yume.app.engine.Joint
+import com.yume.app.engine.Light3D
+import com.yume.app.engine.LightType
+import com.yume.app.engine.Object3D
 import com.yume.app.engine.Poses
+import com.yume.app.engine.Scene3D
 import com.yume.app.engine.Shape3D
 import kotlin.math.roundToInt
 
-private fun shapeIcon(s: Shape3D): ImageVector = when (s) {
-    Shape3D.Figure -> Icons.Rounded.Accessibility
+private fun shapeIcon(s: Shape3D, body: FigureBody = FigureBody.Male): ImageVector = when (s) {
+    Shape3D.Figure -> if (body == FigureBody.Female) Icons.Rounded.Woman else Icons.Rounded.Man
     Shape3D.Cube -> Icons.Rounded.ViewInAr
     Shape3D.Sphere -> Icons.Rounded.Circle
     Shape3D.Cylinder -> Icons.Rounded.Storage
     Shape3D.Cone -> Icons.Rounded.ChangeHistory
 }
 
+private fun lightIcon(t: LightType): ImageVector = when (t) {
+    LightType.Point -> Icons.Rounded.Lightbulb
+    LightType.Sun -> Icons.Rounded.WbSunny
+    LightType.Spot -> Icons.Rounded.Highlight
+    LightType.Area -> Icons.Rounded.Window
+}
+
 /** Tones for 3D objects: clay, stone, wood, skin, slate. */
 private val SCENE_COLOURS = listOf(0xFFD8CFC4.toInt(), 0xFFC9D3DE.toInt(), 0xFFC8A27C.toInt(), 0xFFE8C4A8.toInt(), 0xFF8C96A6.toInt(), 0xFFF2F2F2.toInt())
 
+/** Lights: white, candle, lamp, sky, and three for colour. */
+private val LIGHT_COLOURS = listOf(
+    0xFFFFFFFF.toInt(), 0xFFFFB066.toInt(), 0xFFFFE0B8.toInt(), 0xFFBFD8FF.toInt(), 0xFF5B8CFF.toInt(), 0xFFFF5F6D.toInt(), 0xFF5CD6A0.toInt()
+)
+
+private fun named(objects: List<Object3D>, i: Int): String {
+    val o = objects[i]
+    fun name(q: Object3D) = if (q.shape == Shape3D.Figure) q.body.label else q.shape.label
+    return "${name(o)} ${objects.take(i + 1).count { name(it) == name(o) }}"
+}
+
 /**
- * The 3D reference scene: posable figures and simple shapes, lit, with a
- * perspective grid, drawn over the canvas to draw from. While this panel is
- * open one finger works the scene; two still move the canvas.
+ * The 3D reference scene: figures to pose, simple shapes, lights, and a
+ * perspective grid, drawn over the canvas to draw from. Placing, posing and
+ * aiming happen on the canvas itself; this panel adds things and holds the
+ * settings that are numbers or colours.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -72,6 +114,9 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
     val scene = state.scene3d
     val accent = YumeColors.accent.toArgb()
     LaunchedEffect(accent) { session.sceneAccent = accent }
+    // On a phone the panel covers the canvas: it steps aside to show what was added.
+    val compact = isCompact()
+    fun added() { if (compact) onClose() }
     PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         // The scene's own undo and redo, beside the title.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -87,31 +132,22 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
         }
         PanelSection("Add", Icons.Rounded.Add) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (s in Shape3D.entries) {
-                    AddTile(s.label, shapeIcon(s), Modifier.weight(1f)) { session.addSceneObject(s) }
-                }
+                for (b in FigureBody.entries) AddTile("${b.label} figure", shapeIcon(Shape3D.Figure, b), Modifier.weight(1f)) { session.addSceneObject(Shape3D.Figure, b); added() }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (s in Shape3D.entries) if (s != Shape3D.Figure) AddTile(s.label, shapeIcon(s), Modifier.weight(1f)) { session.addSceneObject(s); added() }
             }
         }
         if (scene.objects.isNotEmpty()) {
-            val hasFigure = scene.objects.any { it.shape == Shape3D.Figure }
-            PanelSection("Touches", Icons.Rounded.PanTool) {
-                SegmentedRow(
-                    options = if (hasFigure) listOf("Move", "Pose") else listOf("Move"),
-                    selectedIndex = if (state.scenePoseMode && hasFigure) 1 else 0,
-                    onSelect = { session.setScenePoseMode(it == 1) }
-                )
+            PanelSection("On the canvas", Icons.Rounded.TouchApp) {
                 Text(
-                    if (state.scenePoseMode) "Tap a body part, then drag its coloured rings to bend, twist or swing it. The hips have an arrow to raise or lower the figure."
-                    else "Drag an object to move it. Its coloured rings turn it, the yellow arrow lifts it, the red ✕ deletes it. Drag empty space to look around.",
+                    "Tap something to choose it, drag it to move it. Drag a figure's dots to pose it: the body follows. Tap a dot for rings that turn just that part. Drag empty space to look around.",
                     style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
                 )
                 // Every object, to choose (or delete) from here too.
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    scene.objects.forEachIndexed { i, o ->
-                        Chip(
-                            "${o.shape.label} ${scene.objects.take(i + 1).count { it.shape == o.shape }}", i == state.sceneSelected,
-                            onDelete = { session.removeSceneObject(i) }
-                        ) {
+                    scene.objects.forEachIndexed { i, _ ->
+                        Chip(named(scene.objects, i), i == state.sceneSelected, onDelete = { session.removeSceneObject(i) }) {
                             session.selectSceneObject(if (i == state.sceneSelected) -1 else i)
                         }
                     }
@@ -119,65 +155,19 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
             }
         }
         val sel = scene.objects.getOrNull(state.sceneSelected)
-        if (sel != null) {
-            val i = state.sceneSelected
-            PanelSection(sel.shape.label, shapeIcon(sel.shape)) {
-                if (sel.shape == Shape3D.Figure) {
-                    SectionLabel("Pose")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for ((name, _) in Poses.all) {
-                            Chip(name, false) { session.updateSceneObject(i) { it.copy(pose = Poses.named(name)) } }
-                        }
-                    }
-                    val joint = Joint.entries.getOrNull(state.sceneJoint)
-                    if (joint != null && state.scenePoseMode) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(joint.label, style = MaterialTheme.typography.bodyMedium, color = YumeColors.accent, modifier = Modifier.weight(1f))
-                            SmallButton("Reset this part") { session.resetSceneJoint(i, joint.ordinal) }
-                        }
-                    } else if (state.scenePoseMode) {
-                        PanelTip("Tap a body part on the canvas to pose it with its rings.")
-                    }
-                    YumeSlider(sel.sy, { v -> session.updateSceneObject(i) { it.copy(sx = v, sy = v, sz = v) } },
-                        label = "Height", valueLabel = "%.2f m".format(sel.sy), min = 0.3f, max = 3f, resetTo = 1.75f)
-                } else {
-                    YumeSlider(sel.sx, { v -> session.updateSceneObject(i) { it.copy(sx = v) } }, label = "Width", valueLabel = "%.2f m".format(sel.sx), min = 0.1f, max = 4f)
-                    YumeSlider(sel.sy, { v -> session.updateSceneObject(i) { it.copy(sy = v) } }, label = "Height", valueLabel = "%.2f m".format(sel.sy), min = 0.1f, max = 4f)
-                    YumeSlider(sel.sz, { v -> session.updateSceneObject(i) { it.copy(sz = v) } }, label = "Depth", valueLabel = "%.2f m".format(sel.sz), min = 0.1f, max = 4f)
-                }
-                if (sel.turn != 0f || sel.tip != 0f || sel.roll != 0f || sel.y != 0f) {
-                    SmallButton("Stand it upright on the ground") { session.updateSceneObject(i) { it.copy(turn = 0f, tip = 0f, roll = 0f, y = 0f) } }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    for (c in SCENE_COLOURS) {
-                        Box(
-                            Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color(c))
-                                .border(if (sel.color == c) 3.dp else 1.dp, if (sel.color == c) YumeColors.accent else YumeColors.ink.copy(alpha = 0.25f), CircleShape)
-                                .clickable { session.updateSceneObject(i) { it.copy(color = c) } }
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallButton("Duplicate") { session.duplicateSceneObject(i) }
-                    DangerButton("Delete ${sel.shape.label.lowercase()}") { session.removeSceneObject(i) }
-                }
-            }
-        }
+        if (sel != null) ObjectSection(state, session, sel, state.sceneSelected)
         if (scene.objects.isNotEmpty() || scene.visible) {
+            LightsSection(state, session, scene)
             PanelSection("Camera", Icons.Rounded.Videocam) {
-                YumeSlider(normDeg(scene.yaw), { v -> session.updateScene { it.copy(yaw = v) } }, label = "Look from", valueLabel = "${normDeg(scene.yaw).roundToInt()}°", min = -180f, max = 180f, resetTo = 20f)
-                YumeSlider(scene.pitch, { v -> session.updateScene { it.copy(pitch = v) } }, label = "Height (angle)", valueLabel = "${scene.pitch.roundToInt()}°", min = -30f, max = 85f, resetTo = 12f)
-                YumeSlider(scene.distance, { v -> session.updateScene { it.copy(distance = v) } }, label = "Distance", valueLabel = "%.1f m".format(scene.distance), min = 0.6f, max = 30f)
-                YumeSlider(scene.fov, { v -> session.updateScene { it.copy(fov = v) } }, label = "Lens (wide ↔ long)", valueLabel = "${scene.fov.roundToInt()}°", min = 12f, max = 110f, resetTo = 40f)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Round the chosen object, or the scene.
+                    val turn = sel?.turn ?: 0f
+                    for ((name, at) in listOf("Front" to (0f to 5f), "Three-quarter" to (40f to 10f), "Side" to (90f to 5f), "Back" to (180f to 5f), "Above" to (0f to 88f), "Low" to (25f to -12f))) {
+                        Chip(name, false) { session.updateScene { it.copy(yaw = normDeg(turn + at.first), pitch = at.second) } }
+                    }
+                }
+                YumeSlider(scene.fov, { v -> session.updateScene { it.copy(fov = v) } }, label = "Lens (long ↔ wide)", valueLabel = "${scene.fov.roundToInt()}°", min = 12f, max = 110f, resetTo = 40f)
                 SmallButton("Frame the scene") { session.frameScene() }
-            }
-            PanelSection("Light", Icons.Rounded.LightMode) {
-                YumeSlider(normDeg(scene.lightTurn), { v -> session.updateScene { it.copy(lightTurn = v) } }, label = "Light from", valueLabel = "${normDeg(scene.lightTurn).roundToInt()}°", min = -180f, max = 180f, resetTo = 40f)
-                YumeSlider(scene.lightHeight, { v -> session.updateScene { it.copy(lightHeight = v) } }, label = "Light height", valueLabel = "${scene.lightHeight.roundToInt()}°", min = 5f, max = 90f, resetTo = 50f)
-                ToggleRow(Glyph.Layers, "Shadows on the ground", scene.shadows) { on -> session.updateScene { it.copy(shadows = on) } }
             }
             PanelSection("Perspective grid", Icons.Rounded.GridOn) {
                 ToggleRow(Glyph.Grid, "Ground grid", scene.grid) { on -> session.updateScene { it.copy(grid = on) } }
@@ -200,6 +190,223 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ObjectSection(state: EditorUiState, session: DrawingSession, sel: Object3D, i: Int) {
+    fun change(f: (Object3D) -> Object3D) = session.updateSceneObject(i, f)
+    PanelSection(named(state.scene3d.objects, i), shapeIcon(sel.shape, sel.body)) {
+        if (sel.shape == Shape3D.Figure) {
+            SegmentedRow(FigureBody.entries.map { it.label }, sel.body.ordinal, { k ->
+                val to = FigureBody.entries[k]
+                // One still as tall as its body is takes the new body's height.
+                change { o -> if (kotlin.math.abs(o.sy - o.body.tall) < 0.005f) o.copy(body = to, sx = to.tall, sy = to.tall, sz = to.tall) else o.copy(body = to) }
+            })
+            SectionLabel("Pose")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((name, _) in Poses.all) Chip(name, false) { change { it.copy(pose = Poses.named(name)) } }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Mirror the pose") { change { o -> o.copy(pose = o.pose?.let { Poses.mirrored(it) }) } }
+                state.scenePart?.let { p -> SmallButton("Reset ${p.label.lowercase()}") { session.resetScenePart(i) } }
+            }
+            SectionLabel(when (state.scenePart) { Grab.HandL -> "Left hand"; Grab.HandR -> "Right hand"; else -> "Hands" })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (h in HandShape.entries) Chip(h.label, false) { change { withHand(it, h, state.scenePart) } }
+            }
+            YumeSlider(sel.sy, { v -> change { it.copy(sx = v, sy = v, sz = v) } },
+                label = "Height", valueLabel = "%.2f m".format(sel.sy), min = 0.3f, max = 3f, resetTo = sel.body.tall)
+        } else {
+            YumeSlider(sel.sx, { v -> change { it.copy(sx = v) } }, label = "Width", valueLabel = "%.2f m".format(sel.sx), min = 0.05f, max = 4f)
+            YumeSlider(sel.sy, { v -> change { it.copy(sy = v) } }, label = "Height", valueLabel = "%.2f m".format(sel.sy), min = 0.05f, max = 4f)
+            YumeSlider(sel.sz, { v -> change { it.copy(sz = v) } }, label = "Depth", valueLabel = "%.2f m".format(sel.sz), min = 0.05f, max = 4f)
+        }
+        ToggleRow(Glyph.Guides, "Guide lines", sel.guides) { on -> change { it.copy(guides = on) } }
+        if (sel.tip != 0f || sel.roll != 0f || sel.y != 0f) {
+            SmallButton("Stand it upright on the ground") { change { it.copy(tip = 0f, roll = 0f, y = 0f) } }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (c in SCENE_COLOURS) ColorSwatch(c, sel.color == c, { change { it.copy(color = c) } }, size = 28.dp)
+            ColorSwatch(state.color, sel.color == state.color && sel.color !in SCENE_COLOURS, { change { it.copy(color = state.color) } }, size = 28.dp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Duplicate") { session.duplicateSceneObject(i) }
+            DangerButton("Delete") { session.removeSceneObject(i) }
+        }
+    }
+}
+
+/** [o] with its chosen hand (or both, when no hand is chosen) shaped as [h]. */
+private fun withHand(o: Object3D, h: HandShape, part: Grab?): Object3D {
+    val pose = (o.pose ?: return o).copyOf(Joint.POSE_SIZE)
+    if (part != Grab.HandR) h.v.copyInto(pose, Joint.HANDS)
+    if (part != Grab.HandL) h.v.copyInto(pose, Joint.HANDS + Joint.HAND_SIZE)
+    return o.copy(pose = pose)
+}
+
+@Composable
+private fun LightsSection(state: EditorUiState, session: DrawingSession, scene: Scene3D) {
+    PanelSection("Lights", Icons.Rounded.Lightbulb) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (t in LightType.entries) AddTile("+ ${t.label}", lightIcon(t), Modifier.weight(1f)) { session.addSceneLight(t) }
+        }
+        scene.lights.forEachIndexed { i, l ->
+            val on = i == state.sceneLight
+            LightRow(
+                "${l.type.label} ${scene.lights.take(i + 1).count { it.type == l.type }}", l, on,
+                onToggle = { session.updateSceneLight(i) { it.copy(on = !it.on) } },
+                onCopy = { session.duplicateSceneLight(i) },
+                onDelete = { session.removeSceneLight(i) },
+                onClick = { session.selectSceneLight(if (on) -1 else i) }
+            )
+            if (on) LightSettings(l, state.color) { f -> session.updateSceneLight(i, f) }
+        }
+        if (scene.lights.isEmpty()) PanelTip("No lights: only the light from all around is left.")
+        else if (state.sceneLight < 0) PanelTip("Tap a light here or on the canvas. Drag it to place it, drag its crosshair to aim it.")
+        YumeSlider(scene.ambient, { v -> session.updateScene { it.copy(ambient = v) } }, label = "Light from all around", valueLabel = "${(scene.ambient * 100).roundToInt()}%", min = 0f, max = 1f, resetTo = 0.3f)
+        ToggleRow(Glyph.Layers, "Shadows", scene.shadows) { on -> session.updateScene { it.copy(shadows = on) } }
+    }
+}
+
+@Composable
+private fun LightRow(name: String, l: Light3D, chosen: Boolean, onToggle: () -> Unit, onCopy: () -> Unit, onDelete: () -> Unit, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .pressBounce(source, 0.98f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (chosen) YumeColors.accentSoft else YumeColors.ink.copy(alpha = 0.06f))
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
+            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(lightIcon(l.type), null, tint = if (chosen) YumeColors.accent else YumeColors.text.copy(alpha = if (l.on) 1f else 0.4f), modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.size(12.dp).clip(CircleShape).background(Color(l.color)).border(1.dp, YumeColors.ink.copy(alpha = 0.3f), CircleShape))
+        Spacer(Modifier.width(8.dp))
+        Text(name, style = MaterialTheme.typography.bodyMedium, color = if (chosen) YumeColors.accent else YumeColors.text.copy(alpha = if (l.on) 1f else 0.5f), modifier = Modifier.weight(1f), maxLines = 1)
+        YumeIconButton(if (l.on) Glyph.Eye else Glyph.EyeOff, onToggle, size = 36.dp, iconSize = 18.dp, label = if (l.on) "Turn off" else "Turn on")
+        YumeIconButton(Glyph.Copy, onCopy, size = 36.dp, iconSize = 17.dp, label = "Duplicate")
+        YumeIconButton(Glyph.Trash, onDelete, size = 36.dp, iconSize = 17.dp, label = "Delete", tint = YumeColors.danger)
+    }
+}
+
+@Composable
+private fun LightSettings(l: Light3D, brush: Int, change: ((Light3D) -> Light3D) -> Unit) {
+    Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SegmentedRow(LightType.entries.map { it.label }, l.type.ordinal, { k -> change { it.copy(type = LightType.entries[k]) } })
+        Text(l.type.about, style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (c in LIGHT_COLOURS) ColorSwatch(c, l.color == c, { change { it.copy(color = c) } })
+            // The colour being painted with, for any other.
+            ColorSwatch(brush, l.color == brush && brush !in LIGHT_COLOURS, { change { it.copy(color = brush) } })
+        }
+        Text("The last one is your brush colour.", style = MaterialTheme.typography.labelSmall, color = YumeColors.textDim)
+        YumeSlider(l.strength, { v -> change { it.copy(strength = v) } }, label = "Strength", valueLabel = "${(l.strength * 100).roundToInt()}%", min = 0f, max = Light3D.MAX_STRENGTH, resetTo = 1f)
+        when (l.type) {
+            LightType.Spot -> {
+                YumeSlider(l.angle, { v -> change { it.copy(angle = v) } }, label = "Cone", valueLabel = "${l.angle.roundToInt()}°", min = Light3D.MIN_ANGLE, max = Light3D.MAX_ANGLE, resetTo = 45f)
+                YumeSlider(l.blend, { v -> change { it.copy(blend = v) } }, label = "Soft edge", valueLabel = "${(l.blend * 100).roundToInt()}%", min = 0f, max = 1f, resetTo = 0.25f)
+            }
+            LightType.Area -> {
+                YumeSlider(l.width, { v -> change { it.copy(width = v) } }, label = "Width", valueLabel = "%.2f m".format(l.width), min = Light3D.MIN_SIZE, max = Light3D.MAX_SIZE, resetTo = 1f)
+                YumeSlider(l.height, { v -> change { it.copy(height = v) } }, label = "Height", valueLabel = "%.2f m".format(l.height), min = Light3D.MIN_SIZE, max = Light3D.MAX_SIZE, resetTo = 1f)
+            }
+            else -> {}
+        }
+        ToggleRow(Glyph.Layers, "Casts shadows", l.shadows) { on -> change { it.copy(shadows = on) } }
+        if (l.shadows && l.type != LightType.Area) {
+            YumeSlider(l.soft, { v -> change { it.copy(soft = v) } }, label = "Soft shadows", valueLabel = "${(l.soft * 100).roundToInt()}%", min = 0f, max = 1f, resetTo = if (l.type == LightType.Sun) 0.08f else 0.15f)
+        }
+    }
+}
+
+/**
+ * Along the bottom while the 3D scene is worked on, so the panel can be
+ * closed and the whole canvas used (on a phone above all): slide and zoom
+ * the view by dragging the buttons, the settings, and done. What is chosen
+ * shows its quick settings above it.
+ */
+@Composable
+internal fun Scene3DBar(state: EditorUiState, session: DrawingSession, quick: Boolean, onSettings: () -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier) {
+    val accent = YumeColors.accent.toArgb()
+    LaunchedEffect(accent) { session.sceneAccent = accent }
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        val figure = state.scene3d.objects.getOrNull(state.sceneSelected)?.takeIf { it.shape == Shape3D.Figure }
+        val light = state.scene3d.lights.getOrNull(state.sceneLight)
+        val part = state.scenePart
+        // The open panel has these already.
+        if (quick && figure != null) {
+            BarStrip {
+                val i = state.sceneSelected
+                if (part == null) {
+                    Text("Pose", style = MaterialTheme.typography.labelMedium, color = YumeColors.textDim)
+                    for ((name, _) in Poses.all) Chip(name, false) { session.updateSceneObject(i) { it.copy(pose = Poses.named(name)) } }
+                } else {
+                    Text(part.label, style = MaterialTheme.typography.labelMedium, color = YumeColors.accent)
+                    Chip("Reset", false) { session.resetScenePart(i) }
+                    if (part == Grab.HandL || part == Grab.HandR) for (h in HandShape.entries) Chip(h.label, false) { session.updateSceneObject(i) { withHand(it, h, part) } }
+                }
+            }
+        } else if (quick && light != null) {
+            Box(Modifier.padding(bottom = 8.dp).widthIn(max = 340.dp).glass(corner = 20f, weight = GlassWeight.Heavy).blockCanvasTouches().padding(horizontal = 14.dp, vertical = 6.dp)) {
+                YumeSlider(light.strength, { v -> session.updateSceneLight(state.sceneLight) { it.copy(strength = v) } },
+                    label = "${light.type.label} strength", valueLabel = "${(light.strength * 100).roundToInt()}%", min = 0f, max = Light3D.MAX_STRENGTH, resetTo = 1f)
+            }
+        }
+        Row(
+            Modifier
+                .glass(corner = 26f, weight = GlassWeight.Heavy)
+                .blockCanvasTouches()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            YumeIconButton(Glyph.Sliders, onSettings, size = 42.dp, label = "3D settings")
+            DragPad(Icons.Rounded.OpenWith, "Drag to slide the view") { dx, dy -> session.scenePan(dx, dy) }
+            DragPad(Icons.Rounded.ZoomIn, "Drag to zoom the view") { dx, dy -> session.sceneZoom(kotlin.math.exp((dx - dy) / 420f)) }
+            Box(
+                Modifier.size(42.dp).clip(CircleShape).clickable { session.frameScene() }.semantics { contentDescription = "Frame the scene" },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Rounded.CenterFocusStrong, null, tint = YumeColors.text, modifier = Modifier.size(21.dp)) }
+            SmallButton("Done", onClick = onDone)
+        }
+    }
+}
+
+@Composable
+private fun BarStrip(content: @Composable () -> Unit) {
+    Row(
+        Modifier
+            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+            .widthIn(max = 560.dp)
+            .glass(corner = 20f, weight = GlassWeight.Heavy)
+            .blockCanvasTouches()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) { content() }
+}
+
+/** A button to drag on: the view follows the finger from there. */
+@Composable
+private fun DragPad(icon: ImageVector, label: String, onDrag: (Float, Float) -> Unit) {
+    var held by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val drag by androidx.compose.runtime.rememberUpdatedState(onDrag)
+    Box(
+        Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(if (held) YumeColors.accentSoft else YumeColors.ink.copy(alpha = 0.08f))
+            .semantics { contentDescription = label }
+            .pointerInput(Unit) {
+                detectDragGestures(onDragStart = { held = true }, onDragEnd = { held = false }, onDragCancel = { held = false }) { c, d -> c.consume(); drag(d.x, d.y) }
+            },
+        contentAlignment = Alignment.Center
+    ) { Icon(icon, null, tint = if (held) YumeColors.accent else YumeColors.text, modifier = Modifier.size(21.dp)) }
 }
 
 private fun normDeg(v: Float): Float {
