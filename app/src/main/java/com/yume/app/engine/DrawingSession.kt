@@ -76,6 +76,8 @@ data class LayerSnapshotData(
     val maskFile: File? = null,
     val maskEnabled: Boolean = true,
     val groupId: Long = 0L,
+    /** A cel not on the current frame: visible, but not drawn now. */
+    val offFrame: Boolean = false,
     /** Source file for a non-resident layer, so it can be saved without decoding. */
     val file: File? = null,
     /** Resident sparse store that still needs assembling for a PNG write. */
@@ -87,6 +89,23 @@ data class LayerSnapshotData(
     val maskStore: TileStore? = null
 )
 
+/** Frames a new animation starts with (one second at 12 fps). */
+const val DEFAULT_FRAMES = 12
+
+/** Onion skins are drawn from a picture this big (long edge). */
+private const val ONION_MAX_PX = 1600f
+
+/** Playback frames: all of them fit in about this much memory, each between these sizes. */
+private const val PLAY_BUDGET_BYTES = 300L * 1024 * 1024
+/** The 3D overlay's long edge, while still and while dragging; and when placed on a layer. */
+const val SCENE_PX = 1400
+const val SCENE_DRAG_PX = 640
+const val SCENE_LAYER_PX = 4096
+/** Steps of 3D undo kept. */
+const val SCENE_UNDO_MAX = 100
+private const val PLAY_MIN_PX = 320
+private const val PLAY_MAX_PX = 1600
+
 data class GroupSnapshotData(
     val id: Long,
     val name: String,
@@ -94,7 +113,11 @@ data class GroupSnapshotData(
     val blend: LayerBlend,
     val visible: Boolean,
     val locked: Boolean,
-    val expanded: Boolean
+    val expanded: Boolean,
+    /** An animation folder (its layers are cels). */
+    val animated: Boolean = false,
+    /** Its timeline: (frame, index of the cel in the layer list; -1 = blank). */
+    val celKeys: List<Pair<Int, Int>> = emptyList()
 )
 
 data class DocumentSnapshot(
@@ -209,6 +232,9 @@ class DrawingSession(
     val history: History
 ) {
     val view = ViewTransform()
+    /** The 3D scene's undo and redo (see setSceneInternal); first, as the first UI state reads them. */
+    private val sceneUndo = ArrayList<Scene3D>()
+    private val sceneRedo = ArrayList<Scene3D>()
 
     /** Largest legacy rectangle we are willing to materialise for one history
      * entry when persisting a sparse edit (before + after). */
@@ -1045,6 +1071,16 @@ class DrawingSession(
     // --------------------------------------------------------------- input
 
     private fun handle(event: InputEvent): Boolean {
+        // A touch while the animation plays only stops it.
+        if (playing && event is InputEvent.Down) {
+            stopPlaybackInternal()
+            playSwallow = true
+            return true
+        }
+        if (playSwallow) {
+            if (event is InputEvent.Up || event is InputEvent.CancelStroke) playSwallow = false
+            if (event !is InputEvent.Gesture) return true
+        }
         val doc = FloatArray(2)
         return when (event) {
             is InputEvent.Down -> {
@@ -1059,10 +1095,16 @@ class DrawingSession(
                     inserting -> insertDown(event.x, event.y, doc[0], doc[1])
                     // Background removal: marks to keep or remove.
                     cuttingOut -> cutOutDown(doc[0], doc[1])
+                    // The 3D panel is open: one finger orbits, moves or poses.
+                    sceneEditing && engine.scene3d.visible -> sceneDown(doc[0], doc[1], event.x, event.y)
                     tryHandleDrag(doc[0], doc[1]) -> Unit
                     tryGuideDrag(doc[0], doc[1]) -> Unit
                     tool == Tool.Selection -> beginSelectionOrMove(doc[0], doc[1])
-                    tool == Tool.Transform -> beginTransformDrag(doc[0], doc[1])
+                    tool == Tool.Transform && transform?.mode == TransformMode.Tilt3D -> beginTilt(event.x, event.y)
+                    tool == Tool.Transform -> {
+                        if (transform == null) startTransform(explain = true)
+                        beginTransformDrag(doc[0], doc[1])
+                    }
                     // Fill and text act when the touch lifts: a touch that
                     // turns into a two-finger pan never fills or places text.
                     tool == Tool.Fill || tool == Tool.Text -> {
@@ -1093,6 +1135,10 @@ class DrawingSession(
                         }
                         cutOutStroke != null -> {
                             cutOutMove(doc[0], doc[1])
+                            changed = true
+                        }
+                        sceneDrag != 0 -> {
+                            sceneMove(doc[0], doc[1], event.xs[i], event.ys[i])
                             changed = true
                         }
                         framesDrag != 0 -> {
@@ -1161,6 +1207,10 @@ class DrawingSession(
                             gradientGuide = floatArrayOf(g[0], g[1], doc[0], doc[1])
                             changed = true
                         }
+                        tilting3D -> {
+                            moveTilt(event.xs[i], event.ys[i])
+                            changed = true
+                        }
                         draggingTransformHandle >= 0 -> {
                             transform?.moveHandle(draggingTransformHandle, doc[0], doc[1])
                             changed = true
@@ -1224,6 +1274,7 @@ class DrawingSession(
                     centerDragging -> centerDragging = false
                     editDrag != 0 -> editDrag = 0
                     framesDrag != 0 -> framesUp()
+                    sceneDrag != 0 -> sceneUp()
                     cutOutStroke != null -> cutOutUp()
                     draggingHandle != NO_HANDLE -> {
                         draggingHandle = NO_HANDLE
@@ -1241,6 +1292,7 @@ class DrawingSession(
                     selecting -> endSelection()
                     draggingTransformHandle >= 0 -> draggingTransformHandle = -1
                     draggingTransform -> draggingTransform = false
+                    tilting3D -> tilting3D = false
                 }
                 requestState()
                 true
@@ -1359,6 +1411,11 @@ class DrawingSession(
                     updateEditPreview()
                 }
                 cutOutCancelStroke()
+                if (sceneDrag != 0) {
+                    sceneDrag = 0
+                    sceneBefore?.let { engine.scene3d = it }
+                    sceneBefore = null
+                }
                 framesDrag = 0
                 framesGhost = null
                 if (painter.isActive) {
@@ -1406,9 +1463,11 @@ class DrawingSession(
                     movingSelection = false
                     selectionMoveBase = null
                 }
-                if (draggingTransform || draggingTransformHandle >= 0) {
+                if (draggingTransform || draggingTransformHandle >= 0 || tilting3D) {
                     transformDragStart?.let { transform?.restoreState(it) }
+                    requestState()
                 }
+                tilting3D = false
                 draggingTransformHandle = -1
                 transformDragStart = null
                 if (draggingHandle != NO_HANDLE) {
@@ -1678,8 +1737,9 @@ class DrawingSession(
         tilt: Float,
         eraserButton: Boolean
     ) {
+        celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!layer.visible) return
+        if (!layer.shown) return
         if (!editable(layer)) return
         if (blockedByPreview()) return
 
@@ -1889,6 +1949,16 @@ class DrawingSession(
     private var editDragFrom: FloatArray? = null
     private var editGrabX = 0f
     private var editGrabY = 0f
+    /** Corner or line-end drags: the opposite corner (or end), fixed at touch-down. */
+    private val editAnchor = FloatArray(2)
+    /** The brush the preview was last drawn with (it changes when its size or opacity does). */
+    private var editPreviewBrush: BrushPreset? = null
+
+    /**
+     * The shape's brush as it is now: the size and opacity sliders replace
+     * the preset with a changed copy, and the shape follows them.
+     */
+    private fun editBrush(e: EditShape): BrushPreset = presets.firstOrNull { it.id == e.brush.id } ?: e.brush
     @Volatile var shapeRoundness = 0f
         private set
 
@@ -1935,7 +2005,8 @@ class DrawingSession(
 
     private fun updateEditPreview() {
         val e = editShape ?: return
-        val brush = e.brush
+        val brush = editBrush(e)
+        editPreviewBrush = brush
         val width = max(1.5f, brush.size)
         val a = (brush.opacity * 255f).toInt().coerceIn(40, 255)
         val tint = if (brush.category == BrushCategory.Eraser) 0x99A6A6AE.toInt() else (a shl 24) or (color and 0x00FFFFFF)
@@ -1951,8 +2022,23 @@ class DrawingSession(
             if (hit != 0) {
                 editDrag = hit
                 editDragFrom = e.copy()
-                editGrabX = x - e.cx
-                editGrabY = y - e.cy
+                if (hit in 1..4) {
+                    // Hold the corner (or end) where it was grabbed, and pin
+                    // the opposite one where it is now.
+                    val grabbed = FloatArray(2)
+                    if (e.kind == ShapeKind.Line) {
+                        e.local(if (hit == 1) -e.hw else e.hw, 0f, grabbed)
+                        e.local(if (hit == 1) e.hw else -e.hw, 0f, editAnchor)
+                    } else {
+                        e.corner(hit - 1, grabbed)
+                        e.corner((hit + 1) % 4, editAnchor)
+                    }
+                    editGrabX = x - grabbed[0]
+                    editGrabY = y - grabbed[1]
+                } else {
+                    editGrabX = x - e.cx
+                    editGrabY = y - e.cy
+                }
                 return
             }
             // Outside it: the shape is done; a new one starts here.
@@ -2008,30 +2094,37 @@ class DrawingSession(
                 e.angle = a
             }
             in 1..4 -> {
+                // Where the grabbed corner (or end) goes: under the finger,
+                // as far from it as when it was grabbed.
+                val tx = x - editGrabX
+                val ty = y - editGrabY
+                val o = editAnchor
                 if (e.kind == ShapeKind.Line) {
                     // Ends: the other end stays put.
-                    val p = FloatArray(2)
-                    e.local(if (editDrag == 1) e.hw else -e.hw, 0f, p)
-                    e.cx = (p[0] + x) / 2f
-                    e.cy = (p[1] + y) / 2f
-                    e.hw = hypot(x - p[0], y - p[1]) / 2f
-                    e.angle = if (editDrag == 1) kotlin.math.atan2(p[1] - y, p[0] - x) else kotlin.math.atan2(y - p[1], x - p[0])
+                    e.cx = (o[0] + tx) / 2f
+                    e.cy = (o[1] + ty) / 2f
+                    e.hw = hypot(tx - o[0], ty - o[1]) / 2f
+                    e.angle = if (editDrag == 1) kotlin.math.atan2(o[1] - ty, o[0] - tx) else kotlin.math.atan2(ty - o[1], tx - o[0])
                 } else {
-                    // The opposite corner stays put.
-                    val o = FloatArray(2)
-                    e.corner((editDrag - 1 + 2) % 4, o)
-                    val c = kotlin.math.cos(-e.angle)
-                    val s = kotlin.math.sin(-e.angle)
-                    val dx = x - o[0]
-                    val dy = y - o[1]
-                    var lw = abs(dx * c - dy * s) / 2f
-                    var lh = abs(dx * s + dy * c) / 2f
-                    // "Perfect" keeps squares, circles and regular polygons even.
-                    if (shapePerfect) { val m = max(lw, lh); lw = m; lh = m }
-                    e.hw = lw.coerceAtLeast(1f)
-                    e.hh = lh.coerceAtLeast(1f)
-                    e.cx = (o[0] + x) / 2f
-                    e.cy = (o[1] + y) / 2f
+                    // The opposite corner stays put: the box spans from it to
+                    // the dragged corner, along the shape's own axes.
+                    val c = kotlin.math.cos(e.angle)
+                    val s = kotlin.math.sin(e.angle)
+                    val dx = tx - o[0]
+                    val dy = ty - o[1]
+                    var lx = dx * c + dy * s
+                    var ly = -dx * s + dy * c
+                    // "Perfect" keeps squares, circles and regular polygons
+                    // even: the corner lands on the square's corner.
+                    if (shapePerfect) {
+                        val m = max(abs(lx), abs(ly))
+                        lx = if (lx < 0f) -m else m
+                        ly = if (ly < 0f) -m else m
+                    }
+                    e.hw = (abs(lx) / 2f).coerceAtLeast(1f)
+                    e.hh = (abs(ly) / 2f).coerceAtLeast(1f)
+                    e.cx = o[0] + (lx * c - ly * s) / 2f
+                    e.cy = o[1] + (lx * s + ly * c) / 2f
                 }
             }
         }
@@ -2052,7 +2145,7 @@ class DrawingSession(
             return
         }
         strokeLayer = e.layer
-        strokePreset = e.brush
+        strokePreset = editBrush(e)
         engine.beginStrokeCache()
         paintShape(e.path(), 1f, fresh = true)
         endStroke()
@@ -2103,10 +2196,13 @@ class DrawingSession(
      * keep working while the pen is held still. True while there is motion.
      */
     fun tickFrame(): Boolean {
-        var work = false
+        var work = playing
         if (editShape != null) {
             val p = shapePreview
-            if (p != null && (p.color and 0x00FFFFFF) != (color and 0x00FFFFFF) && editShape?.brush?.category != BrushCategory.Eraser) updateEditPreview()
+            val e = editShape
+            // The colour, or the brush's size or opacity, changed while editing.
+            if (p != null && e != null && (editBrush(e) !== editPreviewBrush ||
+                    (p.color and 0x00FFFFFF) != (color and 0x00FFFFFF) && e.brush.category != BrushCategory.Eraser)) updateEditPreview()
         }
         if (quickShaping && morphProgress() < 1f) {
             updateShapePreview()
@@ -2204,8 +2300,9 @@ class DrawingSession(
     private var shapePressure = 1f
 
     private fun beginShape(x: Float, y: Float, pressure: Float) {
+        celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!layer.visible || !editable(layer)) return
+        if (!layer.shown || !editable(layer)) return
         if (blockedByPreview()) return
         val brush = presets.firstOrNull { it.id == activePresetId && it.category == BrushCategory.Brush }
             ?: presets.firstOrNull { it.category == BrushCategory.Brush } ?: return
@@ -2473,21 +2570,70 @@ class DrawingSession(
     }
 
     fun chooseTransformMode(mode: TransformMode) = post {
+        val t = transform
+        if (mode == TransformMode.Tilt3D && t != null && t.mode != TransformMode.Tilt3D && !t.begin3D()) {
+            onMessage?.invoke("A warped picture can't be tilted in 3D. Tilt it first, then warp.")
+            return@post
+        }
         transformMode = mode
-        transform?.mode = mode
+        t?.mode = mode
         requestState()
+    }
+
+    /** The content being transformed, turned in 3D (see [TransformSession.set3D]). */
+    fun setTransform3D(tilt: Float, turn: Float, spin: Float, depth: Float) = post {
+        val t = transform ?: return@post
+        if (t.mode != TransformMode.Tilt3D) return@post
+        t.set3D(tilt, turn, spin, depth)
+        requestState()
+    }
+
+    /** A one-finger drag in 3D mode: sideways turns the content, up and down tips it. */
+    private var tilting3D = false
+    private var tiltLastX = 0f
+    private var tiltLastY = 0f
+
+    private fun beginTilt(sx: Float, sy: Float) {
+        val t = transform ?: return
+        transformDragStart = t.state()
+        tilting3D = true
+        tiltLastX = sx
+        tiltLastY = sy
+    }
+
+    private fun moveTilt(sx: Float, sy: Float) {
+        val t = transform ?: return
+        val dx = sx - tiltLastX
+        val dy = sy - tiltLastY
+        tiltLastX = sx
+        tiltLastY = sy
+        t.set3D(t.tilt - dy * 0.3f, t.turn + dx * 0.3f, t.spin, t.depth)
     }
 
     /** Distort corners / warp points, and the outline, for the renderer (document px). */
     fun transformHandles(): FloatArray? = transform?.handles()
     fun transformOutlines(): List<FloatArray>? = transform?.outlines()
 
-    private fun startTransform() {
-        val layer = engine.activeLayer ?: return
-        if (!editable(layer)) return
+    private fun startTransform(explain: Boolean = false) {
         if (transform != null) return
+        val layer = engine.activeLayer ?: return
+        if (!editable(layer)) {
+            if (explain) onMessage?.invoke(
+                when {
+                    layer.locked -> "This layer is locked."
+                    !layer.visible -> "This layer is hidden: show it to transform it."
+                    else -> "This layer's folder is hidden or locked."
+                }
+            )
+            return
+        }
         if (blockedByPreview()) return
-        transform = TransformSession(engine, layer, engine.selection).also { it.mode = transformMode }
+        // 3D is for the transform it was chosen in; a new one starts flat.
+        if (transformMode == TransformMode.Tilt3D) transformMode = TransformMode.Free
+        transform = TransformSession(engine, layer, engine.selection).also {
+            it.mode = transformMode
+            if (transformMode == TransformMode.Tilt3D) it.begin3D()
+        }
         engine.markDirtyAll()
         requestState()
     }
@@ -2634,7 +2780,11 @@ class DrawingSession(
     }
 
     fun chooseTool(newTool: Tool) {
-        if (newTool == tool) return
+        if (newTool == tool) {
+            // Transform again after one was applied or cancelled (or refused).
+            if (newTool == Tool.Transform) post { if (transform == null) startTransform(explain = true) }
+            return
+        }
         // Leaving the transform tool commits what the user arranged.
         if (tool == Tool.Transform && transform != null) {
             post { commitTransformInternal() }
@@ -2651,7 +2801,7 @@ class DrawingSession(
             Tool.Smudge -> category = BrushCategory.Smudge
             Tool.Clone -> category = BrushCategory.Brush
             Tool.Selection, Tool.Transform, Tool.Fill, Tool.Gradient,
-            Tool.Shape, Tool.Liquify, Tool.Text -> Unit
+            Tool.Shape, Tool.Liquify, Tool.Text, Tool.Picker -> Unit
         }
         if (newTool == Tool.Brush || newTool == Tool.Eraser || newTool == Tool.Smudge || newTool == Tool.Clone) {
             val list = presetsOf(category)
@@ -2664,7 +2814,7 @@ class DrawingSession(
             }
         }
         if (newTool == Tool.Transform) {
-            post { startTransform() }
+            post { startTransform(explain = true) }
         }
         requestState()
     }
@@ -3027,8 +3177,9 @@ class DrawingSession(
     }
 
     private fun fillAtWork(fx: Float, fy: Float, fillColor: Int, compositeOnly: Boolean, onCapture: (TileCapture) -> Unit) {
+        celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!editable(layer)) return
+        if (!editable(layer) || layer.offFrame) return
         if (blockedByPreview()) return
         val x = fx.toInt()
         val y = fy.toInt()
@@ -3265,6 +3416,8 @@ class DrawingSession(
     // ------------------------------------------------------------- layers
 
     private fun pushStructural(before: DocumentState, label: String, kind: EditKind) {
+        // Layers moved, deleted or merged: the timeline follows them.
+        engine.tidyAnimation()
         val after = engine.snapshotState()
         history.push(LayersAction(before, after, label, kind))
         engine.markDirtyAll()
@@ -4043,7 +4196,1091 @@ class DrawingSession(
     fun selectLayer(id: Long) = post {
         if (adjusting) commitAdjustmentInternal()
         engine.selectLayer(id)
+        // A cel that is not on this frame: go to where it first shows, so
+        // what is drawn on it can be seen.
+        val layer = engine.layerById(id)
+        val g = layer?.let { engine.groupById(it.groupId) }
+        if (layer != null && layer.offFrame && g != null && g.animated) {
+            g.keys.firstOrNull { it.celId == id }?.let { engine.setFrame(it.frame) }
+        }
         requestState()
+    }
+
+    // ------------------------------------------------------------- animation
+
+    private fun timelineTracks(): List<TimelineTrack> {
+        if (!engine.isAnimated) return emptyList()
+        return engine.groups.filter { it.animated }
+            .sortedByDescending { g -> engine.layers.indexOfLast { it.groupId == g.id } }
+            .map { g ->
+                val cels = engine.layers.filter { it.groupId == g.id }
+                TimelineTrack(
+                    groupId = g.id,
+                    name = g.name,
+                    keys = g.keys,
+                    celNumbers = cels.withIndex().associate { (i, l) -> l.id to i + 1 },
+                    visible = g.visible,
+                    locked = g.locked,
+                    active = engine.activeLayer?.groupId == g.id
+                )
+            }
+    }
+
+    /**
+     * The timeline's cell for [frame] of folder [groupId] was tapped: go there
+     * and select the cel shown (on an empty frame, a cel of that folder, so
+     * the next stroke starts a new cel there).
+     */
+    fun focusTrack(groupId: Long, frame: Int) = post {
+        if (adjusting) commitAdjustmentInternal()
+        engine.setFrame(frame)
+        val g = animGroup(groupId)
+        if (g != null) {
+            val cel = engine.exposedCel(g)
+            val target = if (cel != 0L && engine.layerById(cel) != null) cel
+                else engine.layers.lastOrNull { it.groupId == g.id }?.id
+            if (target != null) engine.selectLayer(target)
+        }
+        touchProperties()
+        requestState()
+    }
+
+    /** [keys] with [frame] set to [cel] (0 = blank), tidied: sorted, no key repeating the one before. */
+    private fun keyed(keys: List<CelKey>, frame: Int, cel: Long): List<CelKey> =
+        tidyKeys(keys.filter { it.frame != frame } + CelKey(frame, cel))
+
+    /**
+     * [cel] on [frame] for that frame alone ("on ones"): unless the next frame
+     * has a key of its own, a blank follows, so a new drawing covers one
+     * frame. A longer hold comes from removing that blank.
+     */
+    private fun keyedOnOne(keys: List<CelKey>, frame: Int, cel: Long): List<CelKey> {
+        var k = keys.filter { it.frame != frame } + CelKey(frame, cel)
+        if (frame + 1 < engine.frameCount && keys.none { it.frame == frame + 1 }) k = k + CelKey(frame + 1, 0L)
+        return tidyKeys(k)
+    }
+
+    private fun tidyKeys(keys: List<CelKey>): List<CelKey> {
+        val out = ArrayList<CelKey>()
+        for (k in keys.sortedBy { it.frame }) {
+            if (k.frame < 0) continue
+            val prev = out.lastOrNull()?.celId ?: 0L
+            if (k.celId == prev) continue
+            out.add(k)
+        }
+        return out
+    }
+
+    /** Where a new cel of [g] goes: above its top layer, so the folder stays together. */
+    private fun celSlot(g: LayerGroup): Int = engine.layers.indexOfLast { it.groupId == g.id } + 1
+
+    private fun newCelLayer(g: LayerGroup): Layer {
+        val n = engine.layers.count { it.groupId == g.id } + 1
+        val cel = engine.newLayer("Cel $n", at = celSlot(g))
+        cel.groupId = g.id
+        return cel
+    }
+
+    /**
+     * Before painting in an animation folder on a frame where the selected
+     * cel is not shown: paint the cel that is (or a new one, on a blank frame).
+     */
+    private fun celForPainting() {
+        val layer = engine.activeLayer ?: return
+        if (!layer.offFrame) return
+        val g = engine.groupById(layer.groupId)?.takeIf { it.animated }
+        if (g == null) {
+            // Not (or no longer) in an animation folder: always shown.
+            engine.tidyAnimation()
+            return
+        }
+        if (g.locked || !g.visible) return
+        val shown = engine.exposedCel(g)
+        if (shown != 0L && engine.layerById(shown) != null) {
+            engine.selectLayer(shown)
+            return
+        }
+        val before = engine.snapshotState()
+        val cel = newCelLayer(g)
+        g.keys = keyedOnOne(g.keys, engine.currentFrame, cel.id)
+        engine.applyFrame()
+        pushStructural(before, "New cel", EditKind.Timeline)
+    }
+
+    /** A new animation folder above the selected layer, with one cel on the first frame. */
+    fun newAnimationFolder() = post {
+        if (adjusting) commitAdjustmentInternal()
+        val before = engine.snapshotState()
+        if (engine.frameCount < 2) engine.frameCount = DEFAULT_FRAMES
+        val active = engine.activeLayer
+        val at = if (active == null) engine.layers.size
+            else if (active.groupId != 0L) engine.layers.indexOfLast { it.groupId == active.groupId } + 1
+            else engine.activeIndex + 1
+        val g = engine.newGroup("Animation ${engine.groups.count { it.animated } + 1}")
+        g.animated = true
+        val cel = engine.newLayer("Cel 1", at = at)
+        cel.groupId = g.id
+        g.keys = keyedOnOne(emptyList(), 0, cel.id)
+        engine.setFrame(0)
+        engine.selectLayer(cel.id)
+        pushStructural(before, "New animation folder", EditKind.Timeline)
+    }
+
+    /** Goes to [frame]; in an animation folder, the cel shown there is selected. */
+    fun setFrame(frame: Int) = post {
+        engine.setFrame(frame)
+        followCel()
+        touchProperties()
+        requestState()
+    }
+
+    private fun followCel() {
+        val active = engine.activeLayer ?: return
+        val g = engine.groupById(active.groupId)?.takeIf { it.animated } ?: return
+        val cel = engine.exposedCel(g)
+        if (cel != 0L && cel != active.id && engine.layerById(cel) != null) engine.selectLayer(cel)
+    }
+
+    private fun animGroup(id: Long): LayerGroup? = engine.groupById(id)?.takeIf { it.animated }
+
+    /** A timeline edit: one undo step, then the frame's cels shown and the right one selected. */
+    private inline fun timelineEdit(label: String, block: () -> Boolean) {
+        if (adjusting) commitAdjustmentInternal()
+        val before = engine.snapshotState()
+        if (!block()) return
+        engine.applyFrame()
+        followCel()
+        pushStructural(before, label, EditKind.Timeline)
+    }
+
+    /** A new, empty cel on [frame] of folder [groupId] (it holds until the next key). */
+    fun newCel(groupId: Long, frame: Int) = post {
+        timelineEdit("New cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val cel = newCelLayer(g)
+            g.keys = keyedOnOne(g.keys, frame, cel.id)
+            engine.setFrame(frame)
+            engine.selectLayer(cel.id)
+            true
+        }
+    }
+
+    /** A copy of the cel shown on [frame] (or the last one before it), keyed on [frame]. */
+    fun duplicateCel(groupId: Long, frame: Int) = post {
+        timelineEdit("Duplicate cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val src = g.keys.lastOrNull { it.frame <= frame && it.celId != 0L && engine.layerById(it.celId) != null }?.celId
+                ?: return@timelineEdit false
+            val copy = engine.duplicateLayer(src) ?: return@timelineEdit false
+            // The copy sits right above its source, inside the folder.
+            copy.name = "Cel ${engine.layers.count { it.groupId == g.id }}"
+            g.keys = keyedOnOne(g.keys, frame, copy.id)
+            engine.setFrame(frame)
+            engine.selectLayer(copy.id)
+            true
+        }
+    }
+
+    /** Nothing from folder [groupId] on [frame] (until its next key). */
+    fun blankFrame(groupId: Long, frame: Int) = post {
+        timelineEdit("Blank frame") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            g.keys = keyed(g.keys, frame, 0L)
+            true
+        }
+    }
+
+    /** Shows cel [celId] of folder [groupId] from [frame] on (reusing a drawing). */
+    fun exposeCel(groupId: Long, frame: Int, celId: Long) = post {
+        timelineEdit("Show cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            if (engine.layerById(celId)?.groupId != g.id) return@timelineEdit false
+            g.keys = keyed(g.keys, frame, celId)
+            true
+        }
+    }
+
+    /** Removes the key on [frame]: the cel before it holds on. */
+    fun removeKey(groupId: Long, frame: Int) = post {
+        timelineEdit("Remove key") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            if (g.keys.none { it.frame == frame }) return@timelineEdit false
+            g.keys = tidyKeys(g.keys.filter { it.frame != frame })
+            true
+        }
+    }
+
+    /** Moves the key on [from] to [to] (longer or shorter holds). */
+    fun moveKey(groupId: Long, from: Int, to: Int) = post {
+        timelineEdit("Move key") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val k = g.keys.firstOrNull { it.frame == from } ?: return@timelineEdit false
+            if (to == from || to < 0 || to >= engine.frameCount) return@timelineEdit false
+            g.keys = tidyKeys(g.keys.filter { it.frame != from && it.frame != to } + CelKey(to, k.celId))
+            true
+        }
+    }
+
+    /**
+     * Moves the cel keyed on [from], with its hold, so it starts on [to]: the
+     * frames it leaves go blank, it covers what was under it, and what showed
+     * after its new place carries on after it.
+     */
+    fun moveCel(groupId: Long, from: Int, to: Int) = post {
+        timelineEdit("Move cel") {
+            val g = animGroup(groupId) ?: return@timelineEdit false
+            val k = g.keys.firstOrNull { it.frame == from && it.celId != 0L } ?: return@timelineEdit false
+            val count = engine.frameCount
+            if (to == from || to < 0 || to >= count) return@timelineEdit false
+            val len = (g.keys.firstOrNull { it.frame > from }?.frame ?: count) - from
+            // Lifted out: its frames show nothing.
+            val lifted = tidyKeys(g.keys.filter { it.frame != from } + CelKey(from, 0L))
+            val end = to + len
+            val after = if (end < count) {
+                var id = 0L
+                for (key in lifted) { if (key.frame > end) break; id = key.celId }
+                id
+            } else null
+            val placed = lifted.filter { it.frame < to || it.frame >= end } + CelKey(to, k.celId) +
+                (if (after != null && lifted.none { it.frame == end }) listOf(CelKey(end, after)) else emptyList())
+            g.keys = tidyKeys(placed)
+            engine.setFrame(to)
+            engine.selectLayer(k.celId)
+            true
+        }
+    }
+
+    /** A frame inserted before [at] in every folder (later keys move right). */
+    fun insertFrame(at: Int) = post {
+        timelineEdit("Insert frame") {
+            if (engine.frameCount >= MAX_FRAMES) return@timelineEdit false
+            for (g in engine.groups) if (g.animated) {
+                g.keys = tidyKeys(g.keys.map { if (it.frame >= at && it.frame > 0) CelKey(it.frame + 1, it.celId) else it })
+            }
+            engine.frameCount += 1
+            true
+        }
+    }
+
+    /** Frame [at] removed from every folder (later keys move left). */
+    fun deleteFrame(at: Int) = post {
+        timelineEdit("Delete frame") {
+            if (engine.frameCount <= 1) return@timelineEdit false
+            for (g in engine.groups) if (g.animated) {
+                // The cel keyed on the frame carries on from there, unless
+                // the next frame has a key of its own.
+                val next = g.keys.firstOrNull { it.frame == at + 1 }
+                val moved = g.keys.mapNotNull {
+                    when {
+                        it.frame < at -> it
+                        it.frame == at -> if (next == null) CelKey(at, it.celId) else null
+                        else -> CelKey(it.frame - 1, it.celId)
+                    }
+                }
+                g.keys = tidyKeys(moved)
+            }
+            engine.frameCount -= 1
+            engine.currentFrame = engine.currentFrame.coerceIn(0, engine.frameCount - 1)
+            true
+        }
+    }
+
+    /** The animation's length, in frames. */
+    fun setFrameCount(n: Int) = post {
+        timelineEdit("Animation length") {
+            val c = n.coerceIn(1, MAX_FRAMES)
+            if (c == engine.frameCount) return@timelineEdit false
+            engine.frameCount = c
+            engine.currentFrame = engine.currentFrame.coerceIn(0, c - 1)
+            true
+        }
+    }
+
+    // ------------------------------------------------------------- 3D scene
+
+    /** The 3D panel is open: one-finger touches act on the scene. */
+    @Volatile var sceneEditing = false
+        private set
+    @Volatile private var sceneSelected = -1
+    @Volatile private var sceneJoint = -1
+    @Volatile private var scenePoseMode = false
+    /** 0 none, 1 orbiting the camera, 2 moving an object, 3 posing a body part, 4 turning a ring, 5 lifting, 6 delete pressed. */
+    private var sceneDrag = 0
+    /** The ring being turned (0..2), its turning direction on screen, and the finger's last angle round it. */
+    private var sceneRing = -1
+    private var sceneRingSign = 1
+    private var sceneRingAngle = 0f
+    private var sceneGizmo: Scene3DRenderer.Gizmo? = null
+    /** What [sceneGizmo] was drawn for (object, joint, posing): handles count only for the selection they belong to. */
+    private var sceneGizmoFor: Triple<Int, Int, Boolean>? = null
+    /** Picture pixels per document pixel of the last overlay. */
+    private var sceneLiftStartY = 0f
+    private var sceneLiftBase = 0f
+    private var sceneLastX = 0f
+    private var sceneLastY = 0f
+    private var sceneDownX = 0f
+    private var sceneDownY = 0f
+    private var sceneMoved = false
+    private var sceneGrabX = 0f
+    private var sceneGrabZ = 0f
+    /** The scene as it was when a drag began (a two-finger gesture puts it back). */
+    private var sceneBefore: Scene3D? = null
+    /** The last overlay rendered, with what each pixel shows (for picking). */
+    @Volatile private var sceneRender: Scene3DRenderer.Result? = null
+    @Volatile private var sceneRenderKey: Any? = null
+    /** A drag is under way: the overlay renders smaller, to keep up. */
+    @Volatile private var sceneLowRes = false
+    @Volatile var sceneAccent: Int = 0xFF6FA8E8.toInt()
+    /** The overlay's working buffers (render thread only). */
+    private val sceneBuffers = Scene3DRenderer.Buffers()
+
+    fun setSceneEditing(on: Boolean) = post {
+        sceneEditing = on
+        if (!on) { sceneSelected = -1; sceneJoint = -1 }
+        requestState()
+    }
+
+    /** Touches pose the figure's body parts ([on]) or move whole objects. */
+    fun setScenePoseMode(on: Boolean) = post {
+        scenePoseMode = on
+        if (!on) sceneJoint = -1
+        requestState()
+    }
+
+    /**
+     * Sets the scene. Unless only the camera moved, the scene as it was goes
+     * on the 3D undo list; changes with the same [group] made close together
+     * (one slider drag) make one step.
+     */
+    private fun setSceneInternal(s: Scene3D, group: String? = null) {
+        recordScene(engine.scene3d, s, group)
+        engine.scene3d = s
+        touchProperties()
+        requestState()
+    }
+
+    // ---- the scene's own undo and redo
+
+    /** Scenes to go back to (newest last), and forward to after an undo. */
+    // (sceneUndo and sceneRedo are declared at the top: the first state is built before this point.)
+    private var sceneUndoGroup: String? = null
+    private var sceneUndoAt = 0L
+
+    /** The camera is not part of the scene's history (as in Blender, the view is not undone). */
+    private fun sameButCamera(a: Scene3D, b: Scene3D): Boolean =
+        a.copy(yaw = 0f, pitch = 0f, distance = 1f, fov = 40f, targetX = 0f, targetY = 0f, targetZ = 0f) ==
+            b.copy(yaw = 0f, pitch = 0f, distance = 1f, fov = 40f, targetX = 0f, targetY = 0f, targetZ = 0f)
+
+    private fun recordScene(before: Scene3D, after: Scene3D, group: String?) {
+        if (sameButCamera(before, after)) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val joined = group != null && group == sceneUndoGroup && now - sceneUndoAt < 1200L && sceneUndo.isNotEmpty()
+        sceneUndoGroup = group
+        sceneUndoAt = now
+        if (joined) return
+        sceneUndo.add(before)
+        if (sceneUndo.size > SCENE_UNDO_MAX) sceneUndo.removeAt(0)
+        sceneRedo.clear()
+    }
+
+    /** Takes the camera of [current] (undo never moves the view). */
+    private fun keepCamera(target: Scene3D, current: Scene3D) = target.copy(
+        yaw = current.yaw, pitch = current.pitch, distance = current.distance, fov = current.fov,
+        targetX = current.targetX, targetY = current.targetY, targetZ = current.targetZ
+    )
+
+    private fun sceneUndoInternal() {
+        val prev = sceneUndo.removeLastOrNull() ?: return
+        val cur = engine.scene3d
+        sceneRedo.add(cur)
+        engine.scene3d = keepCamera(prev, cur)
+        sceneUndoGroup = null
+        afterSceneStep()
+    }
+
+    private fun sceneRedoInternal() {
+        val next = sceneRedo.removeLastOrNull() ?: return
+        val cur = engine.scene3d
+        sceneUndo.add(cur)
+        engine.scene3d = keepCamera(next, cur)
+        sceneUndoGroup = null
+        afterSceneStep()
+    }
+
+    private fun afterSceneStep() {
+        if (sceneSelected !in engine.scene3d.objects.indices) { sceneSelected = -1; sceneJoint = -1 }
+        touchProperties()
+        requestState()
+    }
+
+    fun sceneUndo() = post { sceneUndoInternal() }
+    fun sceneRedo() = post { sceneRedoInternal() }
+
+    /** Any change to the scene (camera, light, grid, look). */
+    fun updateScene(change: (Scene3D) -> Scene3D) = post { setSceneInternal(change(engine.scene3d), "scene") }
+
+    /** Changes object [index]. */
+    fun updateSceneObject(index: Int, change: (Object3D) -> Object3D) = post {
+        val s = engine.scene3d
+        if (index !in s.objects.indices) return@post
+        setSceneInternal(s.copy(objects = s.objects.toMutableList().also { it[index] = change(it[index]) }), "object$index")
+    }
+
+    /** Body part [joint] of figure [index] back to rest. */
+    fun resetSceneJoint(index: Int, joint: Int) = post {
+        val s = engine.scene3d
+        val o = s.objects.getOrNull(index) ?: return@post
+        val pose = o.pose?.copyOf() ?: return@post
+        if (joint !in Joint.entries.indices) return@post
+        for (k in 0 until Joint.PER) pose[joint * Joint.PER + k] = 0f
+        setSceneInternal(s.copy(objects = s.objects.toMutableList().also { it[index] = o.copy(pose = pose) }))
+    }
+
+    /** A new object, standing beside the others, selected. */
+    fun addSceneObject(shape: Shape3D) = post {
+        val s = engine.scene3d
+        if (s.objects.size >= Scene3D.MAX_OBJECTS) {
+            onMessage?.invoke("A scene holds up to ${Scene3D.MAX_OBJECTS} objects.")
+            return@post
+        }
+        // Next to the camera's target, stepping sideways for each object already there.
+        val yaw = Math.toRadians(s.yaw.toDouble())
+        val step = 0.8f * s.objects.size
+        val side = if (s.objects.size % 2 == 0) 1f else -1f
+        val x = s.targetX + (kotlin.math.cos(yaw) * step * side * 0.5f).toFloat()
+        val z = s.targetZ - (kotlin.math.sin(yaw) * step * side * 0.5f).toFloat()
+        val o = Scene3D.create(shape, x, z).let { if (it.shape == Shape3D.Figure) it.copy(turn = s.yaw) else it.copy(turn = s.yaw) }
+        setSceneInternal(s.copy(objects = s.objects + o, visible = true))
+        sceneSelected = s.objects.size
+        sceneJoint = -1
+        requestState()
+    }
+
+    fun removeSceneObject(index: Int) = post {
+        val s = engine.scene3d
+        if (index !in s.objects.indices) return@post
+        sceneSelected = -1
+        sceneJoint = -1
+        setSceneInternal(s.copy(objects = s.objects.filterIndexed { i, _ -> i != index }))
+    }
+
+    fun duplicateSceneObject(index: Int) = post {
+        val s = engine.scene3d
+        val o = s.objects.getOrNull(index) ?: return@post
+        if (s.objects.size >= Scene3D.MAX_OBJECTS) return@post
+        val copy = o.copy(x = o.x + 0.6f, pose = o.pose?.copyOf())
+        setSceneInternal(s.copy(objects = s.objects + copy))
+        sceneSelected = s.objects.size
+        requestState()
+    }
+
+    fun selectSceneObject(index: Int, joint: Int = -1) = post {
+        sceneSelected = if (index in engine.scene3d.objects.indices) index else -1
+        sceneJoint = if (sceneSelected >= 0) joint else -1
+        requestState()
+    }
+
+    /** Points the camera back at the objects (or the origin), from the front and a little above. */
+    fun frameScene() = post {
+        val s = engine.scene3d
+        val objs = s.objects
+        val cx = if (objs.isEmpty()) 0f else objs.map { it.x }.average().toFloat()
+        val cz = if (objs.isEmpty()) 0f else objs.map { it.z }.average().toFloat()
+        val tall = objs.maxOfOrNull { it.y + it.sy } ?: 1.75f
+        val spread = objs.maxOfOrNull { kotlin.math.hypot(it.x - cx, it.z - cz) + maxOf(it.sx, it.sz) } ?: 1f
+        val size = maxOf(tall, spread * 2f, 1f)
+        setSceneInternal(s.copy(targetX = cx, targetY = tall / 2f, targetZ = cz, pitch = 12f, distance = (size * 1.6f / kotlin.math.tan(Math.toRadians(s.fov / 2.0)).toFloat() * 0.5f).coerceIn(1f, 60f)))
+    }
+
+    /**
+     * Render thread: the scene drawn for the canvas (the document's shape,
+     * smaller while a drag runs), or null when it is hidden. Rendered again
+     * only when the scene, the selection or the size changes.
+     */
+    fun scene3dOverlay(): Bitmap? {
+        val s = engine.scene3d
+        if (!s.visible) return null
+        val long = maxOf(engine.width, engine.height).coerceAtLeast(1)
+        val target = minOf(long, if (sceneLowRes) SCENE_DRAG_PX else SCENE_PX)
+        val w = (engine.width.toLong() * target / long).toInt().coerceAtLeast(1)
+        val h = (engine.height.toLong() * target / long).toInt().coerceAtLeast(1)
+        val sel = if (sceneEditing) sceneSelected else -1
+        val joint = if (sceneEditing && scenePoseMode) sceneJoint else -1
+        val active = when (sceneDrag) { 4 -> sceneRing; 5 -> 3; else -> -1 }
+        val key = listOf(s, w, h, sel, joint, sceneAccent, active)
+        val cached = sceneRender
+        if (cached != null && sceneRenderKey == key) return cached.bitmap
+        val r = runCatching {
+            // The handles: for the selected object, or (posing) its selected body part.
+            // Posing: only once a body part is chosen (the figure's own rings would be in the way).
+            val g = if (sel >= 0 && (!scenePoseMode || joint >= 0)) Scene3DRenderer.gizmo(s, sel, if (scenePoseMode) joint else -1, w, h) else null
+            sceneGizmo = g
+            sceneGizmoFor = Triple(sel, if (scenePoseMode) joint else -1, scenePoseMode)
+            Scene3DRenderer.render(
+                s, w, h, sel, joint, sceneAccent, reuse = cached?.bitmap?.takeIf { it.width == w && it.height == h },
+                buffers = sceneBuffers, gizmo = g, gizmoActive = active
+            )
+        }.getOrNull() ?: return cached?.bitmap
+        sceneRender = r
+        sceneRenderKey = key
+        return r.bitmap
+    }
+
+    /** The size of the last 3D overlay rendered (for tests and handles). */
+    fun sceneOverlaySize(): Pair<Int, Int> = sceneRender?.let { it.width to it.height } ?: (engine.width to engine.height)
+
+    /** What the overlay shows at document point (x, y): object index and joint (-1 each when nothing). */
+    private fun scenePick(x: Float, y: Float): Pair<Int, Int> {
+        val r = sceneRender ?: return -1 to -1
+        val px = (x / engine.width * r.width).toInt()
+        val py = (y / engine.height * r.height).toInt()
+        // A small reach, so thin limbs are easy to catch.
+        var best = 0
+        val reach = maxOf(1, r.width / 200)
+        loop@ for (d in 0..reach) for (dy in -d..d) for (dx in -d..d) {
+            val qx = px + dx; val qy = py + dy
+            if (qx !in 0 until r.width || qy !in 0 until r.height) continue
+            val id = r.ids[qy * r.width + qx]
+            if (id != 0) { best = id; break@loop }
+        }
+        if (best == 0) return -1 to -1
+        return ((best shr 8) - 1) to ((best and 255) - 1)
+    }
+
+    /** The handle under document point (x, y): 0..2 a ring, 3 the lift arrow, 4 delete; or -1. */
+    private fun sceneHandleAt(x: Float, y: Float): Int {
+        val g = sceneGizmo ?: return -1
+        val r = sceneRender ?: return -1
+        if (sceneSelected < 0) return -1
+        if (sceneGizmoFor != Triple(sceneSelected, if (scenePoseMode) sceneJoint else -1, scenePoseMode)) return -1
+        val f = r.width.toFloat() / engine.width
+        val px = x * f
+        val py = y * f
+        // About a fingertip, whatever the zoom.
+        val reach = 26f / view.scale.coerceAtLeast(1e-3f) * f
+        g.trash?.let { t -> if (hypot(px - t[0], py - t[1]) <= t[2] + reach * 0.5f) return 4 }
+        g.lift?.let { l -> if (hypot(px - l[2], py - l[3]) <= reach) return 3 }
+        // On the selected object itself, a ring has to be touched squarely
+        // (else a touch there moves the object, the way it always has).
+        val onIt = scenePick(x, y).first == sceneSelected
+        var best = -1
+        var bestD = if (onIt) reach * 0.4f else reach
+        for ((k, pts) in g.rings.withIndex()) {
+            // A ring seen nearly edge-on is a line through the middle on
+            // screen; its middle stretch is left to moving the object.
+            var maxR = 0f
+            var minR = Float.MAX_VALUE
+            run { var i = 0; while (i < pts.size) { val d = hypot(pts[i] - g.cx, pts[i + 1] - g.cy); maxR = maxOf(maxR, d); minR = minOf(minR, d); i += 2 } }
+            val edgeOn = minR < maxR * 0.3f
+            var i = 0
+            while (i + 3 < pts.size) {
+                if (edgeOn && hypot((pts[i] + pts[i + 2]) / 2f - g.cx, (pts[i + 1] + pts[i + 3]) / 2f - g.cy) < maxR * 0.5f) { i += 2; continue }
+                val d = segDist(px, py, pts[i], pts[i + 1], pts[i + 2], pts[i + 3])
+                if (d < bestD) { bestD = d; best = k }
+                i += 2
+            }
+        }
+        return best
+    }
+
+    private fun segDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax; val dy = by - ay
+        val l2 = dx * dx + dy * dy
+        val t = if (l2 <= 0f) 0f else (((px - ax) * dx + (py - ay) * dy) / l2).coerceIn(0f, 1f)
+        return hypot(px - (ax + dx * t), py - (ay + dy * t))
+    }
+
+    private fun sceneDown(x: Float, y: Float, sx: Float, sy: Float) {
+        val s = engine.scene3d
+        sceneBefore = s
+        sceneLastX = sx; sceneLastY = sy
+        sceneDownX = sx; sceneDownY = sy
+        sceneMoved = false
+        // The handles over the selection come first.
+        when (val handle = sceneHandleAt(x, y)) {
+            in 0..2 -> {
+                val g = sceneGizmo!!
+                val f = (sceneRender?.width ?: engine.width).toFloat() / engine.width
+                sceneRing = handle
+                sceneRingSign = g.ringSign[handle]
+                sceneRingAngle = kotlin.math.atan2(y * f - g.cy, x * f - g.cx)
+                sceneDrag = 4
+                requestState()
+                return
+            }
+            3 -> {
+                val o = s.objects.getOrNull(sceneSelected)
+                sceneLiftStartY = y
+                sceneLiftBase = if (sceneJoint >= 0 && scenePoseMode) o?.pose?.getOrNull(Joint.ROOT_Y) ?: 0f else o?.y ?: 0f
+                sceneDrag = 5
+                requestState()
+                return
+            }
+            4 -> {
+                sceneDrag = 6
+                return
+            }
+        }
+        val (obj, joint) = scenePick(x, y)
+        val o = s.objects.getOrNull(obj)
+        when {
+            o == null -> sceneDrag = 1
+            scenePoseMode && o.shape == Shape3D.Figure && joint >= 0 -> {
+                sceneSelected = obj
+                sceneJoint = joint
+                sceneDrag = 3
+            }
+            else -> {
+                sceneSelected = obj
+                sceneJoint = -1
+                sceneDrag = 2
+                val g = Scene3DRenderer.groundAt(s, x / engine.width, y / engine.height, engine.width, engine.height, o.y)
+                sceneGrabX = (g?.get(0) ?: o.x) - o.x
+                sceneGrabZ = (g?.get(1) ?: o.z) - o.z
+            }
+        }
+        requestState()
+    }
+
+    private fun sceneMove(x: Float, y: Float, sx: Float, sy: Float) {
+        val dx = sx - sceneLastX
+        val dy = sy - sceneLastY
+        sceneLastX = sx; sceneLastY = sy
+        if (!sceneMoved && kotlin.math.hypot(sx - sceneDownX, sy - sceneDownY) < 8f) return
+        if (!sceneMoved) { sceneMoved = true; sceneLowRes = true }
+        val s = engine.scene3d
+        when (sceneDrag) {
+            4 -> {
+                val o = s.objects.getOrNull(sceneSelected) ?: return
+                val g = sceneGizmo ?: return
+                val f = (sceneRender?.width ?: engine.width).toFloat() / engine.width
+                // The finger's turn round the ring's centre, on screen.
+                val a = kotlin.math.atan2(y * f - g.cy, x * f - g.cx)
+                var d = a - sceneRingAngle
+                if (d > Math.PI) d -= (2 * Math.PI).toFloat()
+                if (d < -Math.PI) d += (2 * Math.PI).toFloat()
+                sceneRingAngle = a
+                val joint = if (scenePoseMode) sceneJoint else -1
+                val turned = Scene3DRenderer.rotated(o, joint, sceneRing, Math.toDegrees(d.toDouble()).toFloat() * sceneRingSign)
+                engine.scene3d = s.copy(objects = s.objects.toMutableList().also { it[sceneSelected] = turned })
+            }
+            5 -> {
+                val o = s.objects.getOrNull(sceneSelected) ?: return
+                val g = sceneGizmo ?: return
+                val f = (sceneRender?.width ?: engine.width).toFloat() / engine.width
+                val m = -(y - sceneLiftStartY) * f / g.liftPxPerM.coerceAtLeast(1e-3f)
+                val lifted = if (sceneJoint >= 0 && scenePoseMode) {
+                    val pose = (o.pose ?: return).copyOf()
+                    pose[Joint.ROOT_Y] = (sceneLiftBase + m).coerceIn(-1.2f, 1.5f)
+                    o.copy(pose = pose)
+                } else o.copy(y = (sceneLiftBase + m).coerceIn(0f, 20f))
+                engine.scene3d = s.copy(objects = s.objects.toMutableList().also { it[sceneSelected] = lifted })
+            }
+            6 -> Unit
+            1 -> engine.scene3d = s.copy(yaw = s.yaw - dx * 0.35f, pitch = (s.pitch + dy * 0.3f).coerceIn(-85f, 85f))
+            2 -> {
+                val o = s.objects.getOrNull(sceneSelected) ?: return
+                val g = Scene3DRenderer.groundAt(s, x / engine.width, y / engine.height, engine.width, engine.height, o.y) ?: return
+                val nx = g[0] - sceneGrabX
+                val nz = g[1] - sceneGrabZ
+                // Never further than the grid reaches.
+                if (kotlin.math.hypot(nx - s.targetX, nz - s.targetZ) > 60f) return
+                engine.scene3d = s.copy(objects = s.objects.toMutableList().also { it[sceneSelected] = o.copy(x = nx, z = nz) })
+            }
+            3 -> {
+                val o = s.objects.getOrNull(sceneSelected) ?: return
+                val pose = o.pose?.copyOf() ?: return
+                val j = sceneJoint.coerceIn(0, Joint.entries.size - 1)
+                // Seen from behind, sideways drags swing the other way.
+                val facing = kotlin.math.cos(Math.toRadians((s.yaw - o.turn).toDouble())) >= 0.0
+                pose[j * Joint.PER] = wrapDeg(pose[j * Joint.PER] - dy * 0.5f)
+                pose[j * Joint.PER + 2] = wrapDeg(pose[j * Joint.PER + 2] + dx * 0.5f * (if (facing) 1f else -1f))
+                engine.scene3d = s.copy(objects = s.objects.toMutableList().also { it[sceneSelected] = o.copy(pose = pose) })
+            }
+        }
+        requestState()
+    }
+
+    private fun wrapDeg(v: Float): Float {
+        var a = v % 360f
+        if (a > 180f) a -= 360f
+        if (a < -180f) a += 360f
+        return a
+    }
+
+    private fun sceneUp() {
+        // A tap on nothing clears the selection.
+        if (!sceneMoved && sceneDrag == 1) { sceneSelected = -1; sceneJoint = -1 }
+        // A tap on the delete button.
+        if (sceneDrag == 6 && !sceneMoved) {
+            val s = engine.scene3d
+            if (sceneSelected in s.objects.indices) {
+                val i = sceneSelected
+                sceneSelected = -1
+                sceneJoint = -1
+                setSceneInternal(s.copy(objects = s.objects.filterIndexed { k, _ -> k != i }))
+            }
+            sceneBefore = null
+        }
+        // A drag that changed the scene is one step back.
+        sceneBefore?.let { before -> recordScene(before, engine.scene3d, null) }
+        sceneUndoGroup = null
+        sceneDrag = 0
+        sceneRing = -1
+        sceneBefore = null
+        sceneLowRes = false
+        touchProperties()
+        requestState()
+    }
+
+    /**
+     * The scene's objects and their shadows (no grid or horizon) drawn at
+     * the canvas size onto a new layer, as one undo step.
+     */
+    fun placeSceneOnLayer() = post {
+        val s = engine.scene3d
+        if (s.objects.isEmpty()) return@post
+        val long = maxOf(engine.width, engine.height).coerceAtLeast(1)
+        val target = minOf(long, SCENE_LAYER_PX)
+        val w = (engine.width.toLong() * target / long).toInt().coerceAtLeast(1)
+        val h = (engine.height.toLong() * target / long).toInt().coerceAtLeast(1)
+        val r = runCatching { Scene3DRenderer.render(s.copy(grid = false, horizon = false), w, h) }.getOrNull() ?: return@post
+        addImageLayer(r.bitmap, "3D render")
+        onMessage?.invoke("The 3D scene is on a new layer.")
+    }
+
+    // ---- frame ranges: copy, paste, duplicate, delete
+
+    /** Copied frames: each folder's cels, frame by frame (0 = blank), by folder id. */
+    private class FrameClip(val length: Int, val cels: Map<Long, LongArray>)
+    private var frameClip: FrameClip? = null
+
+    private fun clampRange(a: Int, b: Int): IntRange? {
+        val lo = minOf(a, b).coerceAtLeast(0)
+        val hi = maxOf(a, b).coerceAtMost(engine.frameCount - 1)
+        return if (lo > hi) null else lo..hi
+    }
+
+    /** Remembers frames [a]..[b] of every animation folder, for [pasteFrames]. */
+    fun copyFrames(a: Int, b: Int) = post {
+        val r = clampRange(a, b) ?: return@post
+        frameClip = FrameClip(
+            r.last - r.first + 1,
+            engine.groups.filter { it.animated }.associate { g -> g.id to LongArray(r.last - r.first + 1) { engine.exposedCel(g, r.first + it) } }
+        )
+        requestState()
+    }
+
+    /**
+     * The copied frames inserted before frame [at], as new drawings (copies of
+     * the cels, so changing them leaves the originals alone). Folders that
+     * were not copied hold on through the new frames.
+     */
+    fun pasteFrames(at: Int) = post {
+        val clip = frameClip ?: return@post
+        timelineEdit("Paste frames") { insertClip(clip, at.coerceIn(0, engine.frameCount)) }
+    }
+
+    /** Frames [a]..[b] copied in right after themselves. */
+    fun duplicateFrames(a: Int, b: Int) = post {
+        val r = clampRange(a, b) ?: return@post
+        val clip = FrameClip(
+            r.last - r.first + 1,
+            engine.groups.filter { it.animated }.associate { g -> g.id to LongArray(r.last - r.first + 1) { engine.exposedCel(g, r.first + it) } }
+        )
+        timelineEdit("Duplicate frames") { insertClip(clip, r.last + 1) }
+    }
+
+    private fun insertClip(clip: FrameClip, at: Int): Boolean {
+        val len = clip.length
+        if (len <= 0 || engine.frameCount + len > MAX_FRAMES) return false
+        val oldCount = engine.frameCount
+        // One copy per drawing, however often it is shown.
+        val copies = HashMap<Long, Long>()
+        for (g in engine.groups) if (g.animated) {
+            val shownAt = if (at < oldCount) engine.exposedCel(g, at) else 0L
+            val shifted = g.keys.map { if (it.frame >= at) CelKey(it.frame + len, it.celId) else it }
+            val pattern = clip.cels[g.id]
+            if (pattern == null) {
+                g.keys = tidyKeys(shifted)
+                continue
+            }
+            val added = ArrayList<CelKey>()
+            for (i in 0 until len) {
+                val src = pattern[i]
+                val cel = when {
+                    src == 0L -> 0L
+                    copies.containsKey(src) -> copies.getValue(src)
+                    engine.layerById(src)?.groupId == g.id -> {
+                        val copy = engine.duplicateLayer(src)
+                        if (copy == null) 0L else {
+                            copy.name = "Cel ${engine.layers.count { it.groupId == g.id }}"
+                            copies[src] = copy.id
+                            copy.id
+                        }
+                    }
+                    else -> 0L
+                }
+                added.add(CelKey(at + i, cel))
+            }
+            // What followed the paste point carries on after the new frames.
+            if (at < oldCount && shifted.none { it.frame == at + len }) added.add(CelKey(at + len, shownAt))
+            g.keys = tidyKeys(shifted.filter { it.frame < at || it.frame >= at + len } + added)
+        }
+        engine.frameCount = oldCount + len
+        engine.rangeStart = -1
+        engine.rangeEnd = -1
+        engine.setFrame(at)
+        return true
+    }
+
+    /** Frames [a]..[b] removed from every folder (later frames move left). */
+    fun deleteFrames(a: Int, b: Int) = post {
+        timelineEdit("Delete frames") {
+            val r = clampRange(a, b) ?: return@timelineEdit false
+            val len = r.last - r.first + 1
+            if (len >= engine.frameCount) return@timelineEdit false
+            for (g in engine.groups) if (g.animated) {
+                val after = if (r.last + 1 < engine.frameCount) engine.exposedCel(g, r.last + 1) else null
+                val kept = g.keys.filter { it.frame < r.first } +
+                    g.keys.filter { it.frame > r.last }.map { CelKey(it.frame - len, it.celId) }
+                g.keys = tidyKeys(if (after != null && kept.none { it.frame == r.first }) kept + CelKey(r.first, after) else kept)
+            }
+            engine.frameCount -= len
+            engine.rangeStart = -1
+            engine.rangeEnd = -1
+            engine.currentFrame = engine.currentFrame.coerceIn(0, engine.frameCount - 1)
+            true
+        }
+    }
+
+    /** Plays (and can export) frames [a]..[b] only; a negative [a] plays every frame again. */
+    fun setPlayRange(a: Int, b: Int) = post {
+        val r = if (a < 0) null else clampRange(a, b)
+        engine.rangeStart = r?.first ?: -1
+        engine.rangeEnd = r?.last ?: -1
+        if (playing) stopPlaybackInternal()
+        touchProperties()
+        requestState()
+    }
+
+    /** The animation's sound: a file in the document's folder (null: none). Saved with the document. */
+    fun setAudio(file: String?, name: String?) = post {
+        engine.audioFile = file
+        engine.audioName = if (file == null) null else name
+        engine.audioMuted = false
+        touchProperties()
+        requestState()
+    }
+
+    fun setAudioMuted(muted: Boolean) = post {
+        engine.audioMuted = muted
+        touchProperties()
+        requestState()
+    }
+
+    /** 0 loop, 1 ping-pong, 2 once. */
+    fun setPlayMode(mode: Int) = post {
+        engine.playMode = mode.coerceIn(0, 2)
+        if (playing) playStart = android.os.SystemClock.uptimeMillis()
+        touchProperties()
+        requestState()
+    }
+
+    fun setOnionOptions(colors: Int = engine.onionColors, allFolders: Boolean = engine.onionAllFolders) = post {
+        engine.onionColors = colors.coerceIn(0, ONION_COLOURS.size)
+        engine.onionAllFolders = allFolders
+        touchProperties()
+        requestState()
+    }
+
+    fun setFps(value: Int) = post {
+        engine.fps = value.coerceIn(1, 60)
+        if (playing) playStart = android.os.SystemClock.uptimeMillis()
+        touchProperties()
+        requestState()
+    }
+
+    // ---- onion skins
+
+    fun setOnionSkin(on: Boolean, before: Int = engine.onionBefore, after: Int = engine.onionAfter, opacity: Float = engine.onionOpacity) = post {
+        engine.onionSkin = on
+        engine.onionBefore = before.coerceIn(0, 5)
+        engine.onionAfter = after.coerceIn(0, 5)
+        engine.onionOpacity = opacity.coerceIn(0.05f, 1f)
+        touchProperties()
+        requestState()
+    }
+
+    private var onionBitmap: Bitmap? = null
+    private var onionKey = ""
+
+    /**
+     * Render thread: the onion skins of the animation folder being drawn in,
+     * as a small picture of the whole canvas (null when off). Earlier cels are
+     * tinted red, later ones green, fainter the further away; rebuilt only when
+     * the frame, those cels or the settings change.
+     */
+    fun onionOverlay(): Bitmap? {
+        if (!engine.onionSkin || playing) return null
+        val active = engine.activeLayer?.let { engine.groupById(it.groupId) }?.takeIf { it.animated }
+        val folders = if (engine.onionAllFolders) engine.groups.filter { it.animated && it.visible }
+            else listOfNotNull(active)
+        if (folders.isEmpty()) return null
+        val picks = ArrayList<Triple<Layer, Int, Float>>()
+        // Tint 0: the cel's own colours.
+        val colours = ONION_COLOURS.getOrNull(engine.onionColors) ?: (0 to 0)
+        for (g in folders) {
+            val here = engine.exposedCel(g)
+            val seen = HashSet<Long>().apply { add(here); add(0L) }
+            fun collect(dir: Int, count: Int, tint: Int) {
+                var f = engine.currentFrame
+                var found = 0
+                while (found < count) {
+                    f += dir
+                    if (f < 0 || f >= engine.frameCount) break
+                    val id = engine.exposedCel(g, f)
+                    if (id in seen) continue
+                    seen.add(id)
+                    val layer = engine.layerById(id) ?: continue
+                    found++
+                    picks.add(Triple(layer, tint, engine.onionOpacity * (1f - (found - 1) * 0.3f).coerceAtLeast(0.25f)))
+                }
+            }
+            collect(-1, engine.onionBefore, colours.first)
+            collect(1, engine.onionAfter, colours.second)
+        }
+        if (picks.isEmpty()) return null
+        val key = picks.joinToString { "${it.first.id}:${it.first.revision}:${it.second}:${it.third}" } + ":${engine.width}x${engine.height}"
+        if (key == onionKey && onionBitmap != null) return onionBitmap
+        val scale = minOf(1f, ONION_MAX_PX / maxOf(engine.width, engine.height).toFloat())
+        val bw = (engine.width * scale).toInt().coerceAtLeast(1)
+        val bh = (engine.height * scale).toInt().coerceAtLeast(1)
+        val bmp = onionBitmap?.takeIf { it.width == bw && it.height == bh }?.also { it.eraseColor(0) }
+            ?: run { onionBitmap?.recycle(); Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }
+        val c = Canvas(bmp)
+        c.scale(bw.toFloat() / engine.width, bh.toFloat() / engine.height)
+        // Furthest first, so the nearest frames sit on top.
+        for ((layer, tint, alpha) in picks.reversed()) {
+            val p = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                if (tint != 0) colorFilter = android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN)
+                this.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+            }
+            layer.tiles.drawInto(c, p)
+        }
+        onionBitmap = bmp
+        onionKey = key
+        return bmp
+    }
+
+    // ---- playback
+
+    @Volatile var playing = false
+        private set
+    /** The rest of the touch that stopped playback is ignored. */
+    private var playSwallow = false
+    private var playFrames: Array<Bitmap?>? = null
+    private var playFramesKey = ""
+    @Volatile private var playStart = 0L
+
+    /** Plays the animation from small prepared frames (prepared again after edits), or stops it. */
+    fun togglePlayback() = post {
+        if (playing) stopPlaybackInternal() else startPlaybackInternal()
+    }
+
+    fun stopPlayback() = post { stopPlaybackInternal() }
+
+    private fun stopPlaybackInternal() {
+        if (!playing) return
+        playing = false
+        requestState()
+    }
+
+    private fun startPlaybackInternal() {
+        val range = engine.playRange()
+        val first = range.first
+        val n = range.last - range.first + 1
+        if (n < 2 || engine.width <= 0) return
+        if (adjusting) commitAdjustmentInternal()
+        if (blockedByPreview()) return
+        val key = "${history.version}:$first:$n:${engine.width}x${engine.height}:" +
+            engine.groups.filter { it.animated }.joinToString { "${it.id}${it.keys}${it.visible}${it.opacity}" } +
+            engine.layers.joinToString { "${it.id}:${it.revision}:${it.visible}" }
+        if (playFrames == null || playFramesKey != key || playFrames?.size != n) {
+            // Small enough that every frame fits in about 300 MB.
+            val aspect = engine.width.toFloat() / engine.height
+            val perFrame = PLAY_BUDGET_BYTES / n / 4f
+            val longFit = kotlin.math.sqrt(perFrame * maxOf(aspect, 1f / aspect)).toInt()
+            val maxPx = longFit.coerceIn(PLAY_MIN_PX, PLAY_MAX_PX)
+            val keep = engine.currentFrame
+            val frames = arrayOfNulls<Bitmap>(n)
+            val ok = cancellable({ frames.forEach { it?.recycle() } }) {
+                working {
+                    for (f in 0 until n) {
+                        OpCancel.check()
+                        OpCancel.progress = f / n.toFloat()
+                        frames[f] = engine.renderFrame(first + f, maxPx)
+                    }
+                }
+            }
+            engine.setFrame(keep)
+            if (!ok || frames.any { it == null }) {
+                frames.forEach { it?.recycle() }
+                return
+            }
+            playFrames?.forEach { it?.recycle() }
+            playFrames = frames
+            playFramesKey = key
+        }
+        playFirst = first
+        playing = true
+        playStart = android.os.SystemClock.uptimeMillis()
+        requestState()
+    }
+
+    /** The first frame of what is playing (prepared frames are counted from it). */
+    @Volatile private var playFirst = 0
+
+    /**
+     * Which prepared frame shows after [step] frame times, in the play mode;
+     * -1 once a single play has finished.
+     */
+    internal fun playStep(step: Long, n: Int): Int = when (engine.playMode) {
+        1 -> if (n < 2) 0 else {
+            val period = 2 * n - 2
+            val p = (step % period).toInt()
+            if (p < n) p else period - p
+        }
+        2 -> if (step >= n) -1 else step.toInt()
+        else -> (step % n).toInt()
+    }
+
+    private fun playStepNow(n: Int): Int {
+        val t = android.os.SystemClock.uptimeMillis() - playStart
+        return playStep(t * engine.fps / 1000L, n)
+    }
+
+    /** The frame being played (for the timeline), or -1. Any thread. */
+    fun playbackIndex(): Int {
+        if (!playing) return -1
+        val n = playFrames?.size ?: return -1
+        if (n == 0) return -1
+        val i = playStepNow(n)
+        return playFirst + (if (i < 0) n - 1 else i)
+    }
+
+    /** Render thread: the frame to show while playing, or null. */
+    fun playbackFrame(): Bitmap? {
+        if (!playing) return null
+        val frames = playFrames ?: return null
+        if (frames.isEmpty()) return null
+        val i = playStepNow(frames.size)
+        if (i < 0) {
+            // Played once: stop on the last frame.
+            post { if (playing && playStepNow(frames.size) < 0) stopPlaybackInternal() }
+            return frames[frames.size - 1]
+        }
+        return frames[i]
     }
 
     fun selectGroup(id: Long) = post {
@@ -4906,6 +6143,11 @@ class DrawingSession(
     private fun doUndo() = working { doUndoWork() }
 
     private fun doUndoWork() {
+        // The 3D panel is open: undo is the scene's, the painting is untouched.
+        if (sceneEditing) {
+            sceneUndoInternal()
+            return
+        }
         if (dropLiveStroke()) return
         if (inserting) {
             cancelInsertInternal()
@@ -4947,7 +6189,10 @@ class DrawingSession(
         return true
     }
 
-    private fun doRedo() = working { doRedoWork() }
+    private fun doRedo() = working {
+        // The 3D panel is open: redo is the scene's.
+        if (sceneEditing) sceneRedoInternal() else doRedoWork()
+    }
 
     private fun doRedoWork() {
         // Redoing under a half-painted stroke would mix the two.
@@ -5902,6 +7147,7 @@ class DrawingSession(
                 maskFile = it.maskTiles?.backingFile(),
                 maskEnabled = it.maskEnabled,
                 groupId = it.groupId,
+                offFrame = it.offFrame,
                 file = it.tiles.backingFile(),
                 sparse = if (it.tiles.isSparse) it.tiles else null,
                 maskSparse = it.maskTiles?.takeIf { m -> m.isSparse },
@@ -5917,7 +7163,9 @@ class DrawingSession(
                 blend = it.blend,
                 visible = it.visible,
                 locked = it.locked,
-                expanded = it.expanded
+                expanded = it.expanded,
+                animated = it.animated,
+                celKeys = it.keys.map { k -> k.frame to if (k.celId == 0L) -1 else engine.indexOf(k.celId) }
             )
         },
         onOwner = { block -> runOnOwner(block = block) },
@@ -6032,8 +7280,15 @@ class DrawingSession(
                 put("id", g.group.id); put("name", g.name); put("opacity", g.opacity.toDouble())
                 put("blend", g.blend.name); put("visible", g.visible); put("locked", g.locked)
                 put("expanded", g.expanded)
+                if (g.animated) {
+                    put("animated", true)
+                    put("keys", org.json.JSONArray().apply {
+                        for (k in g.keys) put(org.json.JSONArray().put(k.frame).put(k.celId))
+                    })
+                }
             })
         })
+        if (s.frameCount > 0) put("frames", s.frameCount)
         put("active", s.activeIndex)
         put("activeGroup", s.activeGroupId)
     }
@@ -6068,13 +7323,22 @@ class DrawingSession(
             val j = ga.getJSONObject(i)
             val gid = j.optLong("id")
             val g = engine.groupById(restoreGroupIds[gid] ?: gid) ?: return null
+            val keys = ArrayList<CelKey>()
+            j.optJSONArray("keys")?.let { ka ->
+                for (k in 0 until ka.length()) {
+                    val pair = ka.optJSONArray(k) ?: continue
+                    val cel = pair.optLong(1)
+                    keys.add(CelKey(pair.optInt(0), if (cel == 0L) 0L else restoreLayerIds[cel] ?: return null))
+                }
+            }
             groups.add(GroupState(
                 g, j.optString("name", g.name), j.optDouble("opacity", 1.0).toFloat(),
                 LayerBlend.fromName(j.optString("blend", "Normal")), j.optBoolean("visible", true),
-                j.optBoolean("locked", false), j.optBoolean("expanded", true)
+                j.optBoolean("locked", false), j.optBoolean("expanded", true),
+                j.optBoolean("animated", false), keys
             ))
         }
-        return DocumentState(layers, groups, o.optInt("active", 0), o.optLong("activeGroup", 0L))
+        return DocumentState(layers, groups, o.optInt("active", 0), o.optLong("activeGroup", 0L), o.optInt("frames", 0))
     }
 
     /**
@@ -6413,8 +7677,8 @@ class DrawingSession(
             height = engine.height,
             layers = rows,
             activeLayerId = activeNodeId,
-            canUndo = history.canUndo,
-            canRedo = history.canRedo,
+            canUndo = if (sceneEditing) sceneUndo.isNotEmpty() else history.canUndo,
+            canRedo = if (sceneEditing) sceneRedo.isNotEmpty() else history.canRedo,
             tool = tool,
             category = category,
             presets = presetsOf(category),
@@ -6430,6 +7694,7 @@ class DrawingSession(
             canPaste = !PixelClipboard.isEmpty,
             transforming = transform != null,
             transformMode = transformMode,
+            transformTilt = transform?.let { floatArrayOf(it.tilt, it.turn, it.spin, it.depth) } ?: floatArrayOf(0f, 0f, 0f, 0.6f),
             symmetryX = engine.symmetryX,
             symmetryY = engine.symmetryY,
             symmetryXPos = (engine.symmetryXPos / engine.width).coerceIn(0f, 1f),
@@ -6441,6 +7706,30 @@ class DrawingSession(
             guideAssist = engine.guides.assist,
             gridSize = engine.guides.gridSize,
             vanishingPoints = engine.guides.vpCount,
+            frameCount = engine.frameCount,
+            fps = engine.fps,
+            onionColors = engine.onionColors,
+            onionAllFolders = engine.onionAllFolders,
+            playMode = engine.playMode,
+            rangeStart = if (engine.hasPlayRange) engine.rangeStart else -1,
+            rangeEnd = if (engine.hasPlayRange) engine.rangeEnd else -1,
+            framesCopied = frameClip?.length ?: 0,
+            scene3d = engine.scene3d,
+            sceneSelected = sceneSelected,
+            sceneJoint = sceneJoint,
+            scenePoseMode = scenePoseMode,
+            sceneCanUndo = sceneUndo.isNotEmpty(),
+            sceneCanRedo = sceneRedo.isNotEmpty(),
+            audioFile = engine.audioFile,
+            audioName = engine.audioName,
+            audioMuted = engine.audioMuted,
+            currentFrame = engine.currentFrame,
+            tracks = timelineTracks(),
+            onionSkin = engine.onionSkin,
+            onionBefore = engine.onionBefore,
+            onionAfter = engine.onionAfter,
+            onionOpacity = engine.onionOpacity,
+            playing = playing,
             fisheyePoints = engine.guides.fishCount,
             patternMode = engine.patternMode,
             soloLayerId = engine.soloLayerId ?: -1L,

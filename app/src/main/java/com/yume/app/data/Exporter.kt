@@ -25,15 +25,48 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
+/**
+ * The `.yume` project file: the native project folder (manifest, layer and
+ * mask files, undo history, reference, timelapse) zipped as it is, after a
+ * header entry ([HEADER]) naming the format and its version. Opening one
+ * unpacks it as a new project, so a round trip gives back exactly what the
+ * project folder held. Older backups (`.yume.zip`, version 1) are the same
+ * layout and open the same way.
+ */
+object YumeFile {
+    const val EXT = "yume"
+    /** What a `.yume` file is shared as. */
+    const val MIME = "application/x-yume"
+    /** The document pickers keep a name with an unknown extension as it is only for this type. */
+    const val PICKER_MIME = "application/octet-stream"
+    const val HEADER = "yume-backup.json"
+    const val FORMAT = "yume-project"
+    /** 2: the `.yume` file (adds app, createdAt and the selection entry). */
+    const val VERSION = 2
+    /** A project-folder file only a `.yume` carries: the selection, as rectangles. */
+    const val SELECTION = "selection.json"
+}
+
 /** What the user can export a document as. */
-enum class ExportFormat(val label: String, val ext: String, val mime: String) {
+enum class ExportFormat(val label: String, val ext: String, val mime: String, val pickerMime: String = mime) {
+    Yume("Yume Lab project (.yume)", YumeFile.EXT, YumeFile.MIME, YumeFile.PICKER_MIME),
     Png("PNG", "png", "image/png"),
     Jpeg("JPEG", "jpg", "image/jpeg"),
     Webp("WebP", "webp", "image/webp"),
     Pdf("PDF", "pdf", "application/pdf"),
     Psd("Photoshop (layers)", "psd", "image/vnd.adobe.photoshop"),
     Ora("OpenRaster (layers)", "ora", "image/openraster"),
-    Timelapse("Timelapse video", "mp4", "video/mp4")
+    Timelapse("Timelapse video", "mp4", "video/mp4"),
+    AnimGif("Animated GIF", "gif", "image/gif"),
+    AnimMp4("Animation video (MP4)", "mp4", "video/mp4"),
+    AnimWebp("Animated WebP", "webp", "image/webp"),
+    AnimPngs("Animation frames (PNG zip)", "zip", "application/zip"),
+    AnimApng("Animated PNG (APNG)", "png", "image/png"),
+    AnimSheet("Sprite sheet (PNG)", "png", "image/png");
+
+    /** Needs an animation (the export dialog shows it only then). */
+    val animation: Boolean get() = this == AnimGif || this == AnimMp4 || this == AnimWebp || this == AnimPngs ||
+        this == AnimApng || this == AnimSheet
 }
 
 /**
@@ -246,17 +279,35 @@ object Exporter {
     /** Folders that are scratch and never part of a backup. */
     private val SKIP = setOf("journal", "cache")
 
-    /** Zips a (saved) project folder. */
-    fun backup(projectDir: File, out: OutputStream): Boolean = runCatching {
+    /**
+     * Zips a (saved) project folder as a `.yume` file ([YumeFile]). [extra]
+     * adds files to the packed folder (name -> bytes) that the folder itself
+     * does not keep, such as the selection.
+     */
+    fun backup(projectDir: File, out: OutputStream, extra: Map<String, ByteArray> = emptyMap()): Boolean = runCatching {
         ZipOutputStream(out).use { zip ->
-            zip.putNextEntry(ZipEntry("yume-backup.json"))
-            zip.write(JSONObject().put("format", "yume-project").put("version", 1).toString().toByteArray())
+            zip.putNextEntry(ZipEntry(YumeFile.HEADER))
+            zip.write(
+                JSONObject()
+                    .put("format", YumeFile.FORMAT)
+                    .put("version", YumeFile.VERSION)
+                    .put("app", "Yume Lab")
+                    .put("createdAt", System.currentTimeMillis())
+                    .toString().toByteArray()
+            )
             zip.closeEntry()
             projectDir.walkTopDown().filter { it.isFile }.forEach { f ->
                 val rel = f.relativeTo(projectDir).invariantSeparatorsPath
                 if (rel.substringBefore('/') in SKIP || rel.endsWith(".tmp")) return@forEach
+                // A stale selection file is replaced by the one given.
+                if (rel in extra) return@forEach
                 zip.putNextEntry(ZipEntry("project/$rel"))
                 f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            for ((name, bytes) in extra) {
+                zip.putNextEntry(ZipEntry("project/$name"))
+                zip.write(bytes)
                 zip.closeEntry()
             }
         }
@@ -277,7 +328,15 @@ object Exporter {
             ZipInputStream(input).use { zin ->
                 while (true) {
                     val e = zin.nextEntry ?: break
-                    if (e.name == "yume-backup.json") { sawMarker = true; continue }
+                    if (e.name == YumeFile.HEADER) {
+                        // A file from a newer Yume Lab may hold what this one
+                        // cannot read: refused rather than half opened.
+                        val header = runCatching { JSONObject(String(zin.readBytes())) }.getOrNull()
+                        val version = header?.optInt("version", 1) ?: 1
+                        if (version > YumeFile.VERSION) return@runCatching false
+                        sawMarker = true
+                        continue
+                    }
                     if (e.isDirectory || !e.name.startsWith("project/")) continue
                     val rel = e.name.removePrefix("project/")
                     val dest = File(root, rel).canonicalFile
@@ -298,89 +357,39 @@ object Exporter {
     /**
      * Encodes the recorded frames (JPEGs in [framesDir]) as an H.264 MP4 at
      * 30 fps, holding the finished picture for two seconds. Frames are decoded
-     * one at a time, so memory stays at one frame regardless of document size.
+     * one at a time, so memory stays at one frame regardless of document size;
+     * each is queued with its own timestamp, so none is dropped. Frames of
+     * another shape (the canvas was resized) are letterboxed on black.
      */
     fun encodeTimelapse(framesDir: File, outFile: File): Boolean {
         val frames = framesDir.listFiles { f -> f.name.endsWith(".jpg") }?.sortedBy { it.name }.orEmpty()
         if (frames.isEmpty()) return false
-        val first = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(frames.last().absolutePath, first)
-        if (first.outWidth <= 0) return false
-        // Fit within 1280 px, with even dimensions on a 16-pixel grid.
-        val s = min(1f, 1280f / max(first.outWidth, first.outHeight))
-        val w = max(16, ((first.outWidth * s).toInt() / 16) * 16)
-        val h = max(16, ((first.outHeight * s).toInt() / 16) * 16)
+        val last = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(frames.last().absolutePath, last)
+        if (last.outWidth <= 0) return false
+        // The finished picture's shape, within 1280 px.
+        val s = min(1f, 1280f / max(last.outWidth, last.outHeight))
+        val size = (last.outWidth * s).toInt() to (last.outHeight * s).toInt()
         val fps = 30
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        }
-        val codec = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull() ?: return false
-        var muxer: MediaMuxer? = null
+        val total = frames.size + fps * 2
+        var shown: Bitmap? = null
+        var shownIndex = -1
         return try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val surface = codec.createInputSurface()
-            codec.start()
-            val mx = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            muxer = mx
-            var track = -1
-            var written = 0L
-            val info = MediaCodec.BufferInfo()
-            fun drain(end: Boolean) {
-                while (true) {
-                    val idx = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
-                    if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) { if (!end) return else continue }
-                    if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        track = mx.addTrack(codec.outputFormat)
-                        mx.start()
-                        continue
+            AnimationExport.writeMp4(total, fps, outFile, size, Color.BLACK, recycleFrames = false) { i ->
+                val k = min(i, frames.size - 1)
+                progress = i.toFloat() / total
+                if (k != shownIndex) {
+                    // A frame that cannot be read repeats the one before.
+                    BitmapFactory.decodeFile(frames[k].absolutePath)?.let { b ->
+                        shown?.recycle()
+                        shown = b
                     }
-                    if (idx < 0) continue
-                    val buf = codec.getOutputBuffer(idx)
-                    if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && track >= 0) {
-                        // Our own clock: one frame per 1/30 s, whatever the wall time was.
-                        info.presentationTimeUs = written * 1_000_000L / fps
-                        written++
-                        mx.writeSampleData(track, buf, info)
-                    }
-                    codec.releaseOutputBuffer(idx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return
+                    shownIndex = k
                 }
+                shown
             }
-            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-            fun draw(bmp: Bitmap) {
-                val c = surface.lockHardwareCanvas()
-                c.drawColor(Color.BLACK)
-                val fs = min(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
-                val dw = bmp.width * fs
-                val dh = bmp.height * fs
-                c.drawBitmap(bmp, null, RectF((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f), paint)
-                surface.unlockCanvasAndPost(c)
-                drain(false)
-            }
-            var last: Bitmap? = null
-            for ((fi, f) in frames.withIndex()) {
-                progress = fi.toFloat() / frames.size
-                val b = BitmapFactory.decodeFile(f.absolutePath) ?: continue
-                draw(b)
-                last?.recycle()
-                last = b
-                Thread.sleep(4)
-            }
-            last?.let { b -> repeat(fps * 2) { draw(b); Thread.sleep(2) } }
-            last?.recycle()
-            codec.signalEndOfInputStream()
-            drain(true)
-            true
-        } catch (t: Throwable) {
-            false
         } finally {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            runCatching { muxer?.stop() }
-            runCatching { muxer?.release() }
+            shown?.recycle()
         }
     }
 }

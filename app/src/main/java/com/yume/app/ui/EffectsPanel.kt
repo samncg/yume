@@ -1,5 +1,14 @@
 package com.yume.app.ui
 
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.ViewQuilt
+import androidx.compose.material.icons.rounded.Texture
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.LineWeight
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Palette
 import android.graphics.Bitmap
 import android.graphics.Rect
 import androidx.compose.foundation.Image
@@ -15,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -90,24 +100,14 @@ fun EffectsPanel(
     var tab by remember { mutableIntStateOf(pendingTab(state).takeIf { it >= 0 } ?: lastEffectsTab) }
     PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         PanelHeader("Effects", onClose)
-        // All five tabs share the width, so none is cut off.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            EFFECT_TABS.forEachIndexed { i, name ->
-                val sel = i == tab
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (sel) YumeColors.accent else YumeColors.textDim,
-                    maxLines = 1,
-                    softWrap = false,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier
-                        .weight(name.length + 1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (sel) YumeColors.accentSoft else YumeColors.panelAlt)
-                        .clickable { tab = i; lastEffectsTab = i }
-                        .padding(horizontal = 0.dp, vertical = 6.dp)
-                )
+        // Six large categories, two rows of three: an icon and a name each.
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            EFFECT_TABS.withIndex().chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((i, name) in row) {
+                        EffectTabTile(name, EFFECT_TAB_ICONS[i], i == tab, Modifier.weight(1f)) { tab = i; lastEffectsTab = i }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -125,6 +125,46 @@ fun EffectsPanel(
                 else -> AiTab(state, session, controller, onOpenProject)
             }
         }
+    }
+}
+
+private val EFFECT_TAB_ICONS = listOf(
+    androidx.compose.material.icons.Icons.Rounded.Tune,
+    androidx.compose.material.icons.Icons.Rounded.AutoAwesome,
+    androidx.compose.material.icons.Icons.Rounded.FlashOn,
+    androidx.compose.material.icons.Icons.Rounded.ViewQuilt,
+    androidx.compose.material.icons.Icons.Rounded.Texture,
+    androidx.compose.material.icons.Icons.Rounded.AutoFixHigh
+)
+
+/** One of the Effects categories: a tile with its icon over its name. */
+@Composable
+private fun EffectTabTile(
+    name: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val bg by androidx.compose.animation.animateColorAsState(
+        if (selected) YumeColors.accentSoft else YumeColors.ink.copy(alpha = 0.06f), androidx.compose.animation.core.tween(160), label = "tab"
+    )
+    Column(
+        modifier
+            .pressBounce(source, 0.92f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        androidx.compose.material3.Icon(icon, null, tint = if (selected) YumeColors.accent else YumeColors.text, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(
+            name, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+            color = if (selected) YumeColors.accent else YumeColors.text
+        )
     }
 }
 
@@ -182,10 +222,7 @@ private fun ApplyRow(pending: Boolean, session: DrawingSession, onDone: () -> Un
 }
 
 @Composable
-private fun Hint(text: String) {
-    Spacer(Modifier.height(4.dp))
-    Text(text, style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
-}
+private fun Hint(text: String) = PanelTip(text)
 
 /** A gallery button: a picture with its name under it. */
 @Composable
@@ -193,11 +230,13 @@ internal fun SampleTile(
     label: String, picture: Bitmap?, aspect: Float, modifier: Modifier, pending: Boolean,
     background: Color = Color.White, onClick: () -> Unit
 ) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Column(
         modifier
+            .pressBounce(source, 0.94f)
             .clip(RoundedCornerShape(12.dp))
             .background(if (pending) YumeColors.accentSoft else YumeColors.panelAlt)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
             .padding(6.dp)
     ) {
         Box(
@@ -267,6 +306,7 @@ private fun MangaTab(state: EditorUiState, session: DrawingSession) {
     val speed = p.speed
     EditingTitle(if (speed) "Speed lines" else "Focus lines") { editing = false }
     val thickShare = p.thickness / longEdge * 100f
+    PanelSection("Lines", androidx.compose.material.icons.Icons.Rounded.FlashOn) {
     YumeSlider(value = p.count.toFloat(), onChange = { v -> update { it.copy(count = v.roundToInt()) } },
         label = "Lines", valueLabel = "${p.count}", min = 30f, max = 500f, resetTo = 160f)
     YumeSlider(value = thickShare, onChange = { v -> update { it.copy(thickness = (v / 100f * longEdge).coerceAtLeast(1f)) } },
@@ -283,7 +323,9 @@ private fun MangaTab(state: EditorUiState, session: DrawingSession) {
     if (speed) {
         YumeSlider(value = p.angle, onChange = { v -> update { it.copy(angle = v) } },
             label = "Direction", valueLabel = "${p.angle.roundToInt()}°", min = 0f, max = 180f, resetTo = 0f)
-    } else if (!state.hasSelection) {
+    }
+    }
+    if (!speed && !state.hasSelection) {
         Hint("Touch or drag on the canvas to aim the lines. Two fingers still pan and zoom.")
     }
     ApplyRow(pendingKind != null, session, onDone = { editing = false }) {
@@ -344,6 +386,7 @@ private fun FramesTab(state: EditorUiState, session: DrawingSession) {
     // this tab switches to editing.
     var cols by remember(layout.cols) { mutableFloatStateOf(layout.cols.toFloat()) }
     var rows by remember(layout.rows) { mutableFloatStateOf(layout.rows.toFloat()) }
+    PanelSection("Grid", androidx.compose.material.icons.Icons.Rounded.ViewQuilt) {
     YumeSlider(value = cols, onChange = { v ->
         cols = v
         update { it.regrid(v.roundToInt(), it.rows) }
@@ -352,6 +395,8 @@ private fun FramesTab(state: EditorUiState, session: DrawingSession) {
         rows = v
         update { it.regrid(it.cols, v.roundToInt()) }
     }, label = "Grid rows", valueLabel = "${rows.roundToInt()}", min = 1f, max = 12f)
+    }
+    PanelSection("Spacing and border", androidx.compose.material.icons.Icons.Rounded.LineWeight) {
     YumeSlider(value = layout.gutter, onChange = { v -> update { it.copy(gutter = v) } },
         label = "Gutter", valueLabel = "${(layout.gutter * unit).roundToInt()} px", min = 0f, max = 0.08f, resetTo = 0.025f)
     YumeSlider(value = layout.margin, onChange = { v -> update { it.copy(margin = v) } },
@@ -359,13 +404,15 @@ private fun FramesTab(state: EditorUiState, session: DrawingSession) {
     val borderShare = layout.border / unit * 100f
     YumeSlider(value = borderShare, onChange = { v -> update { it.copy(border = (v / 100f * unit).coerceAtLeast(1f)) } },
         label = "Border", valueLabel = "${layout.border.roundToInt()} px", min = 0.05f, max = 1.5f, resetTo = 0.35f)
-    Spacer(Modifier.height(6.dp))
+    }
+    PanelSection("Panels", androidx.compose.material.icons.Icons.Rounded.Edit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SmallButton("Fill empty cells") { update { it.fillEmpty() } }
         SmallButton("Delete panel", enabled = layout.selected in layout.panels.indices) {
             update { l -> l.copy(panels = l.panels.filterIndexed { i, _ -> i != l.selected }, selected = -1) }
         }
         SmallButton("Clear", enabled = layout.panels.isNotEmpty()) { update { it.copy(panels = emptyList(), selected = -1) } }
+    }
     }
     ApplyRow(pending, session, onDone = { editing = false })
 }
@@ -421,8 +468,7 @@ private fun MaterialsTab(state: EditorUiState, session: DrawingSession) {
         )
         Spacer(Modifier.height(8.dp))
         for ((group, kinds) in MaterialKind.groups) {
-            SectionLabel(group)
-            Spacer(Modifier.height(6.dp))
+            PanelSection(group, androidx.compose.material.icons.Icons.Rounded.Texture) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 kinds.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -448,11 +494,12 @@ private fun MaterialsTab(state: EditorUiState, session: DrawingSession) {
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            }
         }
         return
     }
     EditingTitle(p.kind.label) { editing = false }
+    PanelSection("Material", androidx.compose.material.icons.Icons.Rounded.Texture) {
     // The size slider is the inverse of Material.sizeFor.
     val sizeSlider = sqrt(((p.size - 3f) / (0.08f * longEdge)).coerceIn(0f, 1f))
     YumeSlider(value = sizeSlider, onChange = { v -> update { it.copy(size = Material.sizeFor(v, longEdge)) } },
@@ -464,10 +511,10 @@ private fun MaterialsTab(state: EditorUiState, session: DrawingSession) {
         YumeSlider(value = p.density, onChange = { v -> update { it.copy(density = v) } },
             label = label, valueLabel = "${(p.density * 100).roundToInt()}%", resetTo = p.kind.defaultDensity)
     }
-    Spacer(Modifier.height(4.dp))
-    Text("Ink", style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
-    Spacer(Modifier.height(4.dp))
+    }
+    PanelSection("Ink", androidx.compose.material.icons.Icons.Rounded.Palette) {
     SegmentedRow(listOf("Current colour", "Black", "White"), p.ink, { i -> update { it.copy(ink = i) } })
+    }
     Hint("Zoom in to see it at full detail. Move or scale it afterwards with Transform.")
     ApplyRow(pending, session, onDone = { editing = false }) {
         if (p.kind.seeded) SmallButton("New variation") { update { it.copy(seed = it.seed * 31 + 17) } }

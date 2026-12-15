@@ -418,7 +418,7 @@ class TransformSession(
 
     /** The draggable points for the current mode, as (x, y) pairs. */
     fun handles(): FloatArray = when (mode) {
-        TransformMode.Free -> FloatArray(0)
+        TransformMode.Free, TransformMode.Tilt3D -> FloatArray(0)
         TransformMode.Distort -> corners()
         TransformMode.Warp -> warp?.copyOf() ?: gridFromMatrix()
     }
@@ -471,7 +471,7 @@ class TransformSession(
     /** Moves handle [index] (see [handles]) to ([x], [y]). */
     fun moveHandle(index: Int, x: Float, y: Float) {
         when (mode) {
-            TransformMode.Free -> return
+            TransformMode.Free, TransformMode.Tilt3D -> return
             TransformMode.Distort -> {
                 val from = corners()
                 val to = from.copyOf()
@@ -514,8 +514,89 @@ class TransformSession(
         return true
     }
 
+    // ------------------------------------------------------------- 3D tilt
+
+    /** Degrees about the box's horizontal and vertical axes and in its plane; [depth] 0 (flat) to 1 (strong perspective). */
+    var tilt = 0f
+        private set
+    var turn = 0f
+        private set
+    var spin = 0f
+        private set
+    var depth = 0.6f
+        private set
+    /** Where the content sat when 3D began: the tilt is applied on top of it. */
+    private val base3D = Matrix()
+    private var has3D = false
+
+    /** Starts tilting from where the content sits now (false once warped: a warp has no single plane to turn). */
+    fun begin3D(): Boolean {
+        if (warp != null) return false
+        base3D.set(matrix)
+        tilt = 0f; turn = 0f; spin = 0f
+        has3D = true
+        return true
+    }
+
+    /**
+     * Turns the content in 3D about the centre of its box and looks at it in
+     * perspective: the box's corners are rotated, projected from a viewer
+     * [depth] away, and the picture follows them.
+     */
+    fun set3D(tilt: Float, turn: Float, spin: Float, depth: Float): Boolean {
+        if (warp != null) return false
+        if (!has3D) begin3D()
+        this.tilt = tilt.coerceIn(-MAX_TILT, MAX_TILT)
+        this.turn = turn.coerceIn(-MAX_TILT, MAX_TILT)
+        this.spin = spin.coerceIn(-180f, 180f)
+        this.depth = depth.coerceIn(0f, 1f)
+        apply3D()
+        return true
+    }
+
+    private fun apply3D() {
+        val cx = box.centerX()
+        val cy = box.centerY()
+        val diag = kotlin.math.hypot(box.width(), box.height()).coerceAtLeast(1f)
+        // The viewer: far away (flat) at no depth, about one diagonal away at full depth.
+        val d = if (depth <= 0.01f) Float.POSITIVE_INFINITY else diag * (0.9f + 4f * (1f - depth))
+        val a = Math.toRadians(tilt.toDouble()); val b = Math.toRadians(turn.toDouble()); val c = Math.toRadians(spin.toDouble())
+        val ca = kotlin.math.cos(a).toFloat(); val sa = kotlin.math.sin(a).toFloat()
+        val cb = kotlin.math.cos(b).toFloat(); val sb = kotlin.math.sin(b).toFloat()
+        val cc = kotlin.math.cos(c).toFloat(); val sc = kotlin.math.sin(c).toFloat()
+        val src = boxCorners()
+        val dst = FloatArray(8)
+        for (i in 0 until 4) {
+            var x = src[i * 2] - cx
+            var y = src[i * 2 + 1] - cy
+            var z = 0f
+            // Tilt (about the horizontal axis), then turn (vertical), then spin.
+            var y2 = y * ca - z * sa; var z2 = y * sa + z * ca
+            y = y2; z = z2
+            val x2 = x * cb + z * sb; z2 = -x * sb + z * cb
+            x = x2; z = z2
+            val x3 = x * cc - y * sc; y2 = x * sc + y * cc
+            x = x3; y = y2
+            val s = if (d.isInfinite()) 1f else d / (d - z).coerceAtLeast(d * 0.15f)
+            dst[i * 2] = cx + x * s
+            dst[i * 2 + 1] = cy + y * s
+        }
+        val h = Matrix()
+        if (!h.setPolyToPoly(src, 0, dst, 0, 4)) return
+        h.postConcat(base3D)
+        matrix.set(h)
+        meshDst = null
+        needsRebuild = true
+    }
+
     /** Applies [m] to whatever holds the shape (the warp grid, or the matrix). */
     private fun applyAffine(m: Matrix) {
+        if (mode == TransformMode.Tilt3D && warp == null && has3D) {
+            // Moved, scaled or flipped while tilted: underneath the tilt.
+            base3D.postConcat(m)
+            apply3D()
+            return
+        }
         val w = warp
         if (w != null) {
             m.mapPoints(w)
@@ -693,13 +774,15 @@ class TransformSession(
     }
 
     /** Everything the shape depends on, for putting a cancelled drag back. */
-    fun state(): Any = Pair(Matrix(matrix), warp?.copyOf())
+    fun state(): Any = Triple(Matrix(matrix), warp?.copyOf(), floatArrayOf(tilt, turn, spin, depth) to Matrix(base3D))
 
     @Suppress("UNCHECKED_CAST")
     fun restoreState(state: Any) {
-        val (m, w) = state as Pair<Matrix, FloatArray?>
+        val (m, w, t) = state as Triple<Matrix, FloatArray?, Pair<FloatArray, Matrix>>
         matrix.set(m)
         warp = w?.copyOf()
+        tilt = t.first[0]; turn = t.first[1]; spin = t.first[2]; depth = t.first[3]
+        base3D.set(t.second)
         meshDst = null
         needsRebuild = true
     }
@@ -832,6 +915,9 @@ class TransformSession(
     }
 
     private companion object {
+        /** Furthest the content can be tipped or turned in 3D (edge-on beyond this). */
+        const val MAX_TILT = 85f
+
         /** Warp handles per side. */
         const val GRID = 4
         /** Mesh cells per warp cell. */

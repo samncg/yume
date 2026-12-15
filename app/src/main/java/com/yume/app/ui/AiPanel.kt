@@ -1,5 +1,14 @@
 package com.yume.app.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.foundation.layout.padding
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -39,7 +48,7 @@ import kotlin.math.roundToInt
 private var lastAiPage = 0
 
 /**
- * The AI tab: background removal and upscaling, both on the tablet. A model
+ * The AI tab: background removal and upscaling, both on the device. A model
  * is downloaded once, the first time its tool needs it.
  */
 @Composable
@@ -73,7 +82,7 @@ internal fun AiTab(
 private fun AiHome(state: EditorUiState, session: DrawingSession, canUpscale: Boolean, open: (Int) -> Unit) {
     val samples = remember { aiSamples() }
     Text(
-        "Runs entirely on this tablet. Each model downloads once, the first time a tool needs it.",
+        "Runs entirely on this device. Each model downloads once, the first time a tool needs it.",
         style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
     )
     Spacer(Modifier.height(8.dp))
@@ -85,9 +94,8 @@ private fun AiHome(state: EditorUiState, session: DrawingSession, canUpscale: Bo
             Spacer(Modifier.weight(1f))
         }
     }
-    Spacer(Modifier.height(14.dp))
-    SectionLabel("Models")
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(10.dp))
+    PanelSection("Models", Icons.Rounded.Download) {
     val status by AiDownloads.status.collectAsState()
     for (m in AiModel.entries) {
         val st = status[m]
@@ -98,7 +106,7 @@ private fun AiHome(state: EditorUiState, session: DrawingSession, canUpscale: Bo
                 Text(
                     when {
                         st?.running == true -> "Downloading… ${(st.fraction * 100).roundToInt()}%"
-                        ready -> "On this tablet · ${m.megabytes} MB"
+                        ready -> "On this device · ${m.megabytes} MB"
                         else -> "Not downloaded · ${m.megabytes} MB"
                     },
                     style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
@@ -107,17 +115,12 @@ private fun AiHome(state: EditorUiState, session: DrawingSession, canUpscale: Bo
             if (ready) SmallButton("Delete") { AiDownloads.delete(m) }
             else if (st?.running == true) SmallButton("Stop") { AiDownloads.cancel(m) }
         }
-        Spacer(Modifier.height(6.dp))
+    }
     }
     if (com.yume.app.ai.Onnx.npuSupported) {
-        Spacer(Modifier.height(4.dp))
-        NpuRow()
-        Spacer(Modifier.height(6.dp))
+        PanelSection("Speed", Icons.Rounded.Speed) { NpuRow() }
     }
-    Text(
-        "Models: IS-Net (Apache-2.0), Real-ESRGAN (BSD-3-Clause). Nothing you draw leaves the tablet.",
-        style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
-    )
+    PanelTip("Models: IS-Net (Apache-2.0), Real-ESRGAN (BSD-3-Clause). Nothing you draw leaves the device.")
 }
 
 /** The Snapdragon NPU: on or off, and what it is doing. */
@@ -138,11 +141,10 @@ private fun NpuRow() {
         when {
             model != null -> "Preparing ${model.label} for the NPU. This happens once per model and can take up to a minute."
             com.yume.app.ai.Onnx.npuStruckOut -> "Turned off after a problem with the NPU. Turn it on to try again."
-            on -> "The tools run on this tablet's Snapdragon NPU, many times faster than the CPU."
+            on -> "The tools run on this device's Snapdragon NPU, many times faster than the CPU."
             else -> "The tools run on the CPU."
         },
-        style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim,
-        modifier = Modifier.padding(start = 8.dp)
+        style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
     )
 }
 
@@ -155,7 +157,7 @@ private fun ModelNeeded(model: AiModel, why: String, onReady: () -> Unit) {
     Text(why, style = MaterialTheme.typography.bodySmall, color = YumeColors.text)
     Spacer(Modifier.height(4.dp))
     Text(
-        "${model.purpose}: a one-time download of ${model.megabytes} MB. It runs entirely on this tablet.",
+        "${model.purpose}: a one-time download of ${model.megabytes} MB. It runs entirely on this device.",
         style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
     )
     Spacer(Modifier.height(8.dp))
@@ -237,56 +239,53 @@ private fun BackgroundControls(state: EditorUiState, session: DrawingSession, on
         Text(it, style = MaterialTheme.typography.bodySmall, color = YumeColors.accent)
         Spacer(Modifier.height(8.dp))
     }
-    Text("Picture type", style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
-    Spacer(Modifier.height(4.dp))
-    SegmentedRow(listOf("Auto", "Drawing", "Photo"), s.subject, { set(s.copy(subject = it)) })
-    Spacer(Modifier.height(8.dp))
-    Text("Keep", style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
-    Spacer(Modifier.height(4.dp))
-    SegmentedRow(listOf("Subject", "Background"), if (s.invert) 1 else 0, { set(s.copy(invert = it == 1)) })
-    Spacer(Modifier.height(8.dp))
-    YumeSlider(value = s.threshold, onChange = { set(s.copy(threshold = it)) }, label = "Cut-off",
-        valueLabel = "${(s.threshold * 100).roundToInt()}%", min = 0.05f, max = 0.95f, resetTo = 0.5f)
-    YumeSlider(value = s.softness, onChange = { set(s.copy(softness = it)) }, label = "Soft edge",
-        valueLabel = "${(s.softness * 100).roundToInt()}%", resetTo = 0.35f)
-    val growMax = (longEdge * 0.01f).coerceIn(4f, 40f)
-    YumeSlider(value = s.grow, onChange = { set(s.copy(grow = it)) }, label = "Grow / shrink",
-        valueLabel = "${if (s.grow > 0.5f) "+" else ""}${s.grow.roundToInt()} px", min = -growMax, max = growMax, resetTo = 0f)
-    YumeSlider(value = s.feather, onChange = { set(s.copy(feather = it)) }, label = "Feather",
-        valueLabel = "${s.feather.roundToInt()} px", min = 0f, max = growMax, resetTo = 0f)
-    YumeSlider(value = s.specks, onChange = { set(s.copy(specks = it)) }, label = "Clean up specks",
-        valueLabel = "${(s.specks * 1000).roundToInt() / 10f}%", min = 0f, max = 0.02f, resetTo = 0.002f)
-    Spacer(Modifier.height(6.dp))
-    Text("Mark the picture", style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
-    Spacer(Modifier.height(4.dp))
-    SegmentedRow(listOf("Off", "Keep", "Remove"), state.cutOutBrush, { session.setCutOutBrush(it) })
-    if (state.cutOutBrush != 0) {
-        YumeSlider(value = state.cutOutBrushSize, onChange = { session.setCutOutBrush(state.cutOutBrush, it) },
-            label = "Mark size", valueLabel = "${state.cutOutBrushSize.roundToInt()}", min = 6f, max = 120f, resetTo = 28f)
+    PanelSection("Subject", Icons.Rounded.Person) {
+        SectionLabel("Picture type")
+        SegmentedRow(listOf("Auto", "Drawing", "Photo"), s.subject, { set(s.copy(subject = it)) })
+        SectionLabel("Keep")
+        SegmentedRow(listOf("Subject", "Background"), if (s.invert) 1 else 0, { set(s.copy(invert = it == 1)) })
     }
-    Text(
-        if (state.cutOutBrush == 0) "Choose Keep or Remove, then paint over a part: the whole part follows. Two fingers move the canvas."
-        else "Paint over what to ${if (state.cutOutBrush == 1) "keep" else "remove"}. Two fingers move the canvas.",
-        style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
-    )
-    if (state.cutOutMarks > 0) {
-        Spacer(Modifier.height(6.dp))
-        SmallButton("Clear marks") { session.clearCutOutMarks() }
+    PanelSection("Edge", Icons.Rounded.ContentCut) {
+        YumeSlider(value = s.threshold, onChange = { set(s.copy(threshold = it)) }, label = "Cut-off",
+            valueLabel = "${(s.threshold * 100).roundToInt()}%", min = 0.05f, max = 0.95f, resetTo = 0.5f)
+        YumeSlider(value = s.softness, onChange = { set(s.copy(softness = it)) }, label = "Soft edge",
+            valueLabel = "${(s.softness * 100).roundToInt()}%", resetTo = 0.35f)
+        val growMax = (longEdge * 0.01f).coerceIn(4f, 40f)
+        YumeSlider(value = s.grow, onChange = { set(s.copy(grow = it)) }, label = "Grow / shrink",
+            valueLabel = "${if (s.grow > 0.5f) "+" else ""}${s.grow.roundToInt()} px", min = -growMax, max = growMax, resetTo = 0f)
+        YumeSlider(value = s.feather, onChange = { set(s.copy(feather = it)) }, label = "Feather",
+            valueLabel = "${s.feather.roundToInt()} px", min = 0f, max = growMax, resetTo = 0f)
+        YumeSlider(value = s.specks, onChange = { set(s.copy(specks = it)) }, label = "Clean up specks",
+            valueLabel = "${(s.specks * 1000).roundToInt() / 10f}%", min = 0f, max = 0.02f, resetTo = 0.002f)
     }
-    Spacer(Modifier.height(10.dp))
+    PanelSection("Mark the picture", Icons.Rounded.Brush) {
+        SegmentedRow(listOf("Off", "Keep", "Remove"), state.cutOutBrush, { session.setCutOutBrush(it) })
+        if (state.cutOutBrush != 0) {
+            YumeSlider(value = state.cutOutBrushSize, onChange = { session.setCutOutBrush(state.cutOutBrush, it) },
+                label = "Mark size", valueLabel = "${state.cutOutBrushSize.roundToInt()}", min = 6f, max = 120f, resetTo = 28f)
+        }
+        Text(
+            if (state.cutOutBrush == 0) "Choose Keep or Remove, then paint over a part: the whole part follows. Two fingers move the canvas."
+            else "Paint over what to ${if (state.cutOutBrush == 1) "keep" else "remove"}. Two fingers move the canvas.",
+            style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
+        )
+        if (state.cutOutMarks > 0) {
+            SmallButton("Clear marks") { session.clearCutOutMarks() }
+        }
+    }
     var output by remember { mutableIntStateOf(lastCutOutOutput) }
-    Text("Result", style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
+    PanelSection("Result", Icons.Rounded.Layers) {
+        SegmentedRow(listOf("Mask", "Erase", "New layer"), output, { output = it; lastCutOutOutput = it })
+        Text(
+            when (output) {
+                0 -> "Hides the background with a layer mask: paint the mask to fix it later."
+                1 -> "Erases the background pixels from this layer."
+                else -> "Copies the subject to a new layer and hides this one."
+            },
+            style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
+        )
+    }
     Spacer(Modifier.height(4.dp))
-    SegmentedRow(listOf("Mask", "Erase", "New layer"), output, { output = it; lastCutOutOutput = it })
-    Text(
-        when (output) {
-            0 -> "Hides the background with a layer mask: paint the mask to fix it later."
-            1 -> "Erases the background pixels from this layer."
-            else -> "Copies the subject to a new layer and hides this one."
-        },
-        style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
-    )
-    Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SmallButton("Apply") { session.applyCutOut(output) }
         SmallButton("Cancel") { onBack() }
@@ -342,32 +341,28 @@ private fun UpscalePage(state: EditorUiState, controller: EditorController, onOp
         }
         return
     }
-    Text("Scale", style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
-    Spacer(Modifier.height(4.dp))
-    SegmentedRow(listOf("2×", "3×", "4×"), opts.factor - 2, { set(opts.copy(factor = it + 2)) })
-    Spacer(Modifier.height(8.dp))
-    Text("Method", style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
-    Spacer(Modifier.height(4.dp))
-    SegmentedRow(listOf("AI fast", "AI detail", "Smooth", "Pixel art"), opts.method, { set(opts.copy(method = it)) })
-    Spacer(Modifier.height(4.dp))
-    Text(
-        when (opts.method) {
-            0 -> "Real-ESRGAN General: sharp, clean lines and textures. Good for most drawings and photos."
-            1 -> "Real-ESRGAN x4plus: more invented detail for photos and painterly work. Much slower."
-            2 -> "Plain smooth scaling: no AI, nothing invented, instant."
-            else -> "Each pixel becomes a crisp square: for pixel art."
-        },
-        style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
-    )
-    if (opts.method <= 1) {
-        Spacer(Modifier.height(6.dp))
-        YumeSlider(value = opts.strength, onChange = { set(opts.copy(strength = it)) }, label = "AI strength",
-            valueLabel = "${(opts.strength * 100).roundToInt()}%", min = 0f, max = 1f, resetTo = 1f)
+    PanelSection("Size", Icons.Rounded.OpenInFull) {
+        SegmentedRow(listOf("2×", "3×", "4×"), opts.factor - 2, { set(opts.copy(factor = it + 2)) })
     }
     val newW = state.width * opts.factor
     val newH = state.height * opts.factor
     val fits = MemoryBudget.fitsDocument(newW, newH, state.layers.size.coerceAtLeast(1))
-    Spacer(Modifier.height(6.dp))
+    PanelSection("Method", Icons.Rounded.AutoFixHigh) {
+        SegmentedRow(listOf("AI fast", "AI detail", "Smooth", "Pixel art"), opts.method, { set(opts.copy(method = it)) })
+        Text(
+            when (opts.method) {
+                0 -> "Real-ESRGAN General: sharp, clean lines and textures. Good for most drawings and photos."
+                1 -> "Real-ESRGAN x4plus: more invented detail for photos and painterly work. Much slower."
+                2 -> "Plain smooth scaling: no AI, nothing invented, instant."
+                else -> "Each pixel becomes a crisp square: for pixel art."
+            },
+            style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim
+        )
+        if (opts.method <= 1) {
+            YumeSlider(value = opts.strength, onChange = { set(opts.copy(strength = it)) }, label = "AI strength",
+                valueLabel = "${(opts.strength * 100).roundToInt()}%", min = 0f, max = 1f, resetTo = 1f)
+        }
+    }
     Text("Result: $newW × $newH px, saved as a new canvas (this one stays as it is).",
         style = MaterialTheme.typography.bodySmall, color = if (fits) YumeColors.textDim else Color(0xFFE07070))
     if (!fits) {

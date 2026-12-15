@@ -234,7 +234,7 @@ private fun AppearanceTab() {
             val selected = AppSettings.theme == t.id
             Column(
                 Modifier
-                    .width(78.dp)
+                    .width(84.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (selected) YumeColors.accentSoft else YumeColors.panelAlt)
                     .clickable { AppSettings.setThemeId(t.id) }
@@ -257,7 +257,9 @@ private fun AppearanceTab() {
                 Text(
                     t.label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) YumeColors.accent else YumeColors.textDim
+                    color = if (selected) YumeColors.accent else YumeColors.textDim,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -279,14 +281,7 @@ private fun AppearanceTab() {
         }
     }
     Spacer(Modifier.height(12.dp))
-    YumeSlider(
-        value = AppSettings.uiScale,
-        onChange = { AppSettings.setUiScaleValue((it * 20).roundToInt() / 20f) },
-        label = "Interface size",
-        valueLabel = "${(AppSettings.uiScale * 100).roundToInt()}%",
-        min = 0.6f,
-        max = 1.6f
-    )
+    InterfaceSizeSlider()
 }
 
 // ------------------------------------------------------------------- Drawing
@@ -413,7 +408,7 @@ private fun RingSettings() {
 
 @Composable
 private fun ShortcutsTab() {
-    Hint("For a keyboard connected to the tablet. Tap Set, then press the keys. Esc cancels.")
+    Hint("For a keyboard connected to this device. Tap Set, then press the keys. Esc cancels.")
     Customization.Action.entries.filter { it != Customization.Action.None }.forEach { a ->
         val combo = Customization.shortcuts[a]
         val teaching = Customization.learning == a
@@ -557,14 +552,7 @@ private fun LayoutTab() {
     ToggleRow(Glyph.Sliders, "Size and opacity rail on the right", AppSettings.railOnRight) {
         AppSettings.setRailOnRightValue(it)
     }
-    YumeSlider(
-        value = AppSettings.uiScale,
-        onChange = { AppSettings.setUiScaleValue((it * 20).roundToInt() / 20f) },
-        label = "Interface size",
-        valueLabel = "${(AppSettings.uiScale * 100).roundToInt()}%",
-        min = 0.6f,
-        max = 1.6f
-    )
+    InterfaceSizeSlider()
 }
 
 // ------------------------------------------------------------------ About
@@ -579,7 +567,7 @@ private fun AboutTab() {
             Text(value, style = MaterialTheme.typography.bodyMedium, color = YumeColors.text)
         }
     }
-    SectionLabel("Yume")
+    SectionLabel("Yume Lab")
     Spacer(Modifier.height(6.dp))
     line("Version", "${com.yume.app.BuildConfig.VERSION_NAME} (${com.yume.app.BuildConfig.VERSION_CODE})")
     line("Build", "${com.yume.app.BuildConfig.BUILD_TYPE} · ${com.yume.app.BuildConfig.GIT_SHA}")
@@ -589,7 +577,7 @@ private fun AboutTab() {
     Spacer(Modifier.height(6.dp))
     line("Model", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
     line("Android", "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
-    line("Memory for Yume", "${Runtime.getRuntime().maxMemory() / (1024 * 1024)} MB")
+    line("Memory for Yume Lab", "${Runtime.getRuntime().maxMemory() / (1024 * 1024)} MB")
 }
 
 // ------------------------------------------------------------------ Defaults
@@ -815,4 +803,24 @@ private fun ToolDefaults() {
     SegmentedRow(listOf("Left", "Centre", "Right"), C.tdInt("textAlign", 0).coerceIn(0, 2), { C.setTd("textAlign", it) })
     Spacer(Modifier.height(10.dp))
     SmallButton("Reset tool options") { C.resetToolDefaults() }
+}
+
+/**
+ * Interface size, 60-160 % in 10 % steps. It snaps to the ticks and takes
+ * effect when the finger lifts: applied while dragging, the whole interface
+ * (this slider too) would resize under the finger.
+ */
+@Composable
+private fun InterfaceSizeSlider() {
+    YumeSlider(
+        value = AppSettings.uiScale,
+        onChange = { AppSettings.setUiScaleValue((it * 10).roundToInt() / 10f) },
+        label = "Interface size",
+        min = 0.6f,
+        max = 1.6f,
+        steps = 10,
+        commitOnRelease = true,
+        resetTo = 1f,
+        valueText = { "${(it * 100).roundToInt()}%" }
+    )
 }

@@ -67,8 +67,12 @@ import com.yume.app.engine.DrawingSession
 import com.yume.app.engine.EditorUiState
 import com.yume.app.engine.Tool
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.ViewInAr
 import kotlin.math.sin
 
 private const val TOP_BAR_HEIGHT = 54
@@ -99,11 +103,14 @@ fun EditorScreen(
 
     val state by session.uiState.collectAsStateWithLifecycle()
     var panel by remember { mutableStateOf<PanelId?>(null) }
+    /** Toolbar tools that do not fit its width: they wait under More. */
+    var overflowTools by remember { mutableStateOf<List<Tool>>(emptyList()) }
     var renaming by remember { mutableStateOf(false) }
     // Window x of the button that opened the current panel: panels grow out of
     // their own button and return to it.
     var panelAnchorX by remember { mutableStateOf<Float?>(null) }
     var rootWidth by remember { mutableStateOf(1f) }
+    var rootHeight by remember { mutableStateOf(1f) }
     // Vertical geometry for the collapse point: the toolbar's centre line,
     // relative to the panel area below it.
     var barCenterY by remember { mutableStateOf(0f) }
@@ -119,6 +126,8 @@ fun EditorScreen(
     }
     // Guide handles are draggable only while the Guides panel is open.
     LaunchedEffect(panel == PanelId.Guides) { session.setGuideEditing(panel == PanelId.Guides) }
+    // The 3D panel takes one-finger touches for the scene while it is open.
+    LaunchedEffect(panel == PanelId.Scene3D) { session.setSceneEditing(panel == PanelId.Scene3D) }
     // Squeeze menu position (window px), or null when closed.
     var penMenuAt by remember { mutableStateOf<Offset?>(null) }
 
@@ -129,7 +138,33 @@ fun EditorScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri -> if (uri != null) controller.setReference(uri) }
     val reference by controller.reference.collectAsStateWithLifecycle()
+    // The animation's sound: picked, copied into the document, played with the timeline.
+    val soundScope = androidx.compose.runtime.rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val soundLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) soundScope.launch {
+            if (!controller.importAudio(uri)) {
+                android.widget.Toast.makeText(context, "That file could not be read as sound.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    val sound = remember(state.audioFile) { state.audioFile?.let { TimelineSound(controller.audioFile(it)) } }
+    androidx.compose.runtime.DisposableEffect(sound) { onDispose { sound?.release() } }
     var exportOpen by remember { mutableStateOf(false) }
+    // The animation timeline along the bottom (opened from Actions).
+    var timelineOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // Window px from the timeline's top edge to the bottom (the rail keeps clear of it).
+    var timelineTop by remember { mutableStateOf(0f) }
+    // An animated document opens with its timeline showing.
+    var timelineAuto by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.tracks.isNotEmpty()) {
+        if (state.tracks.isNotEmpty() && !timelineAuto) {
+            timelineAuto = true
+            timelineOpen = true
+        }
+    }
     val shareContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(controller) {
         controller.shareRequests.collect { (uri, mime) ->
@@ -183,7 +218,10 @@ fun EditorScreen(
         Modifier
             .fillMaxSize()
             .background(YumeColors.bg)
-            .onGloballyPositioned { rootWidth = it.size.width.toFloat() }
+            .onGloballyPositioned {
+                rootWidth = it.size.width.toFloat()
+                rootHeight = it.positionInWindow().y + it.size.height
+            }
     ) {
         AndroidView(
             factory = { context -> CanvasView(context, session) },
@@ -194,7 +232,7 @@ fun EditorScreen(
 
         // Under the toolbar and panels, so a panel (History) opens over it.
         if (state.chromeVisible) {
-            SideRail(state, session, topInset = barBottom)
+            SideRail(state, session, topInset = barBottom, bottomInset = if (timelineOpen && state.tracks.isNotEmpty()) timelineTop else 0f)
         }
         val ref = reference
         if (ref != null && state.chromeVisible) {
@@ -203,6 +241,26 @@ fun EditorScreen(
                 onPickColor = { session.chooseColor(it) },
                 onClose = { controller.clearReference() },
                 topInset = barBottom
+            )
+        }
+
+        if (timelineOpen && state.chromeVisible && state.tracks.isNotEmpty()) {
+            TimelineBar(
+                state = state,
+                session = session,
+                onClose = { timelineOpen = false },
+                sound = sound,
+                onAddSound = { soundLauncher.launch("audio/*") },
+                onRemoveSound = { controller.removeAudio() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .onGloballyPositioned { c ->
+                        timelineTop = (rootHeight - c.positionInWindow().y).coerceAtLeast(0f)
+                    }
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = if (isCompact()) 76.dp else 12.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 1100.dp)
             )
         }
 
@@ -222,6 +280,7 @@ fun EditorScreen(
                     activePanel = panel,
                     onExit = onExit,
                     onRename = { renaming = true },
+                    onOverflow = { overflowTools = it },
                     onTool = { tool, panelId ->
                         // First tap selects the tool; a tap on the tool that is
                         // already selected opens (or closes) its settings.
@@ -346,6 +405,13 @@ fun EditorScreen(
                                         panel = null
                                     },
                                     hasReference = reference != null,
+                                    overflowTools = overflowTools,
+                                    onTimeline = {
+                                        if (state.tracks.isEmpty()) session.newAnimationFolder()
+                                        timelineOpen = true
+                                        panel = null
+                                    },
+                                    onScene3D = { showPanel(PanelId.Scene3D) },
                                     onPickTool = { t ->
                                         // Like the toolbar: a hidden tool is chosen with
                                         // one tap, and a second tap opens its settings.
@@ -366,6 +432,7 @@ fun EditorScreen(
                         activePanel = panel,
                         onExit = onExit,
                         onRename = { renaming = true },
+                        onOverflow = { overflowTools = it },
                         onTool = { tool, panelId ->
                             // First tap selects the tool; a tap on the tool that is
                             // already selected opens (or closes) its settings.
@@ -649,7 +716,12 @@ fun EditorScreen(
         }
 
         if (exportOpen) {
-            ExportDialog(controller, state.width, state.height, onDismiss = { exportOpen = false })
+            ExportDialog(
+                controller, state.width, state.height, onDismiss = { exportOpen = false },
+                frames = if (state.tracks.isEmpty()) 1 else state.frameCount, fps = state.fps,
+                range = if (state.rangeStart >= 0) state.rangeStart..state.rangeEnd else null,
+                hasSound = state.audioFile != null && !state.audioMuted
+            )
         }
 
         val textAt by session.textRequest.collectAsStateWithLifecycle()
@@ -680,6 +752,8 @@ fun EditorScreen(
         if (state.transforming) {
             TransformBar(
                 mode = state.transformMode,
+                tilt = state.transformTilt,
+                onTilt = { a, b, c, d -> session.setTransform3D(a, b, c, d) },
                 onMode = { session.chooseTransformMode(it) },
                 onCommit = { session.commitTransform() },
                 onCancel = { session.cancelTransform() },
@@ -687,8 +761,14 @@ fun EditorScreen(
                 onFlipV = { session.flipTransform(false) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 26.dp)
+                    .then(
+                        // Above the timeline when it is open, so neither covers the other.
+                        if (timelineOpen && state.chromeVisible && state.tracks.isNotEmpty() && timelineTop > 0f) {
+                            Modifier.padding(bottom = with(LocalDensity.current) { timelineTop.toDp() } + 10.dp)
+                        } else {
+                            Modifier.navigationBarsPadding().padding(bottom = 26.dp)
+                        }
+                    )
             )
         }
 
@@ -728,10 +808,13 @@ private fun PanelHost(
     onReference: () -> Unit = {},
     hasReference: Boolean = false,
     onExportDialog: () -> Unit = {},
+    overflowTools: List<Tool> = emptyList(),
+    onTimeline: () -> Unit = {},
+    onScene3D: () -> Unit = {},
     onPickTool: (Tool) -> Unit = {}
-) {
+) = androidx.compose.runtime.CompositionLocalProvider(LocalPanelOpened provides true) {
     when (panel) {
-        PanelId.MoreTools -> MoreToolsPanel(state, onPickTool, onClose)
+        PanelId.MoreTools -> MoreToolsPanel(state, overflowTools, onPickTool, onClose)
         PanelId.Layers -> LayersPanel(state, session, onClose)
         PanelId.Brush -> BrushPanel(state, session, onClose)
         PanelId.Color -> ColorPanel(state, session, onClose)
@@ -756,6 +839,8 @@ private fun PanelHost(
             onSettings = { SettingsHost.open = true },
             onExport = onExportDialog,
             onSave = { controller.save() },
+            onTimeline = onTimeline,
+            onScene3D = onScene3D,
             onCanvasCopy = { w, h, scale, center ->
                 controller.canvasCopy(w, h, scale, center) { id ->
                     if (id != null) onOpenProject(id)
@@ -763,6 +848,7 @@ private fun PanelHost(
             }
         )
         PanelId.History -> HistoryPanel(state, session, onClose)
+        PanelId.Scene3D -> Scene3DPanel(state, session, onClose)
         null -> Unit
     }
 }
@@ -773,6 +859,8 @@ private fun EditorTopBar(
     activePanel: PanelId?,
     onExit: () -> Unit,
     onRename: () -> Unit,
+    /** The tools that do not fit the bar's width right now (shown under More). */
+    onOverflow: (List<Tool>) -> Unit = {},
     onTool: (Tool, PanelId?) -> Unit,
     onPanel: (PanelId) -> Unit,
     onAnchor: (Float) -> Unit = {},
@@ -823,15 +911,26 @@ private fun EditorTopBar(
                 onAnchor = onAnchor
             )
     }
-    var toolButton by remember { mutableStateOf<androidx.compose.ui.unit.Dp?>(null) }
+    // The width the tools pill may take, measured as the bar lays out (null:
+    // no limit, the tools keep their full size).
+    var toolRoom by remember { mutableStateOf<androidx.compose.ui.unit.Dp?>(null) }
     val toolsPill: @Composable (Modifier) -> Unit = { modifier ->
             // The order and the hidden tools are the user's (Settings, Layout).
-            val tb = toolButton
-            // Hidden tools stay one tap away behind More, which wears the
-            // hidden tool's icon while that tool is in use.
+            val room = toolRoom
             val hidden = com.yume.app.data.Customization.hiddenTools
-            val more = if (hidden.isEmpty()) emptyList() else {
-                val inUse = state.tool in hidden
+            val visible = com.yume.app.data.Customization.visibleTools
+            // Tools that do not fit even at the smallest button size move
+            // into More, from the end of the user's order.
+            val capacity = room?.let { capsuleCapacity(it) } ?: Int.MAX_VALUE
+            val fits = visible.size + (if (hidden.isEmpty()) 0 else 1) <= capacity
+            val shownTools = if (fits) visible else visible.take((capacity - 1).coerceAtLeast(1))
+            val overflow = visible.drop(shownTools.size)
+            androidx.compose.runtime.SideEffect { onOverflow(overflow) }
+            // Hidden and overflowing tools stay one tap away behind More,
+            // which wears that tool's icon while it is in use.
+            val behindMore = hidden + overflow
+            val more = if (behindMore.isEmpty()) emptyList() else {
+                val inUse = state.tool in behindMore
                 listOf(
                     CapsuleItem(
                         if (inUse) toolChrome(state.tool).first else Glyph.More,
@@ -842,13 +941,13 @@ private fun EditorTopBar(
                 )
             }
             GlassToolCapsule(
-                com.yume.app.data.Customization.visibleTools.map { t ->
+                shownTools.map { t ->
                     val (glyph, label, toolPanel) = toolChrome(t)
                     CapsuleItem(glyph, label, selected = state.tool == t) { onTool(t, toolPanel) }
                 } + more,
                 onAnchor = onAnchor,
                 modifier = modifier,
-                button = tb ?: 44.dp
+                button = room?.let { capsuleButtonFor(it, shownTools.size + more.size) } ?: 44.dp
             )
     }
     val rightPill: @Composable () -> Unit = {
@@ -904,7 +1003,7 @@ private fun EditorTopBar(
         if (part == BarPart.Tools) {
             // Phone: the tools alone, fitted to the width, at the bottom.
             if (toolsShown) {
-                toolButton = capsuleButtonFor(barWidth, com.yume.app.data.Customization.toolButtons)
+                toolRoom = barWidth
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     pill(com.yume.app.data.Customization.Pill.Tools)
                 }
@@ -917,10 +1016,12 @@ private fun EditorTopBar(
             val density = LocalDensity.current
             val others = remember { androidx.compose.runtime.mutableStateMapOf<com.yume.app.data.Customization.Pill, Int>() }
             val shown = left + center + right
-            toolButton = if (maxWidth >= TOOLBAR_ONE_ROW_MIN || !toolsShown) null else {
+            // The room is measured on wide screens too: a long tool list
+            // shrinks its buttons, then sends the rest to More.
+            toolRoom = if (!toolsShown) null else {
                 val othersDp = with(density) { others.filterKeys { it != com.yume.app.data.Customization.Pill.Tools && it in shown }.values.sum().toDp() }
                 val gaps = 10.dp * (shown.size - 1).coerceAtLeast(0)
-                capsuleButtonFor(barWidth - othersDp - gaps - 16.dp, com.yume.app.data.Customization.toolButtons)
+                barWidth - othersDp - gaps - 16.dp
             }
             @Composable
             fun measured(p: com.yume.app.data.Customization.Pill) {
@@ -956,13 +1057,13 @@ private fun EditorTopBar(
                 }
                 if (part == BarPart.All && toolsShown) {
                     // On its own row the tools shrink to fit the width, so
-                    // none is cut off at the edge (it still scrolls if even
-                    // the smallest buttons cannot fit).
-                    toolButton = capsuleButtonFor(barWidth, com.yume.app.data.Customization.toolButtons)
+                    // none is cut off at the edge; what does not fit even
+                    // then moves into More.
+                    toolRoom = barWidth
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         pill(com.yume.app.data.Customization.Pill.Tools)
                     }
-                } else toolButton = null
+                } else toolRoom = null
             }
         }
     }
@@ -1105,15 +1206,45 @@ private const val COLOR_DROP_HOLD_MS = 380L
 @Composable
 private fun TransformBar(
     mode: com.yume.app.engine.TransformMode,
+    tilt: FloatArray,
+    onTilt: (Float, Float, Float, Float) -> Unit,
     onMode: (com.yume.app.engine.TransformMode) -> Unit,
     onCommit: () -> Unit,
     onCancel: () -> Unit,
     onFlipH: () -> Unit,
     onFlipV: () -> Unit,
     modifier: Modifier = Modifier
-) {
+) = Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    // 3D: exact angles above the bar.
+    androidx.compose.animation.AnimatedVisibility(
+        visible = mode == com.yume.app.engine.TransformMode.Tilt3D,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically()
+    ) {
+        Row(
+            Modifier
+                .padding(bottom = 8.dp)
+                .widthIn(max = 640.dp)
+                .glass(corner = 22f, weight = GlassWeight.Heavy)
+                .blockCanvasTouches()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+          Column(Modifier.weight(1f)) {
+            YumeSlider(tilt[0], { onTilt(it, tilt[1], tilt[2], tilt[3]) }, label = "Tip back / forwards", valueLabel = "${tilt[0].roundToInt()}°", min = -85f, max = 85f, resetTo = 0f,
+                icon = androidx.compose.material.icons.Icons.Rounded.SwapVert)
+            YumeSlider(tilt[1], { onTilt(tilt[0], it, tilt[2], tilt[3]) }, label = "Turn left / right", valueLabel = "${tilt[1].roundToInt()}°", min = -85f, max = 85f, resetTo = 0f,
+                icon = androidx.compose.material.icons.Icons.Rounded.SwapHoriz)
+          }
+          Column(Modifier.weight(1f)) {
+            YumeSlider(tilt[2], { onTilt(tilt[0], tilt[1], it, tilt[3]) }, label = "Spin", valueLabel = "${tilt[2].roundToInt()}°", min = -180f, max = 180f, resetTo = 0f)
+            YumeSlider(tilt[3], { onTilt(tilt[0], tilt[1], tilt[2], it) }, label = "Perspective", valueLabel = "${(tilt[3] * 100).roundToInt()}%", min = 0f, max = 1f, resetTo = 0.6f,
+                icon = androidx.compose.material.icons.Icons.Rounded.ViewInAr)
+          }
+        }
+    }
     Row(
-        modifier
+        Modifier
             .glass(corner = 26f, weight = GlassWeight.Heavy)
             .blockCanvasTouches()
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1129,13 +1260,14 @@ private fun TransformBar(
                 options = com.yume.app.engine.TransformMode.entries.map { it.label },
                 selectedIndex = mode.ordinal,
                 onSelect = { onMode(com.yume.app.engine.TransformMode.entries[it]) },
-                modifier = Modifier.width(230.dp)
+                modifier = Modifier.width(300.dp)
             )
             Text(
                 text = when (mode) {
                     com.yume.app.engine.TransformMode.Free -> "Drag to move · pinch to scale & rotate"
                     com.yume.app.engine.TransformMode.Distort -> "Drag a corner · drag inside to move"
                     com.yume.app.engine.TransformMode.Warp -> "Drag the points to bend · inside to move"
+                    com.yume.app.engine.TransformMode.Tilt3D -> "Drag to turn it in 3D · pinch to scale"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = YumeColors.textDim,
@@ -1149,10 +1281,13 @@ private fun TransformBar(
 
 /** The tools hidden from the toolbar (Settings, Layout), one tap away. */
 @Composable
-private fun MoreToolsPanel(state: EditorUiState, onPick: (Tool) -> Unit, onClose: () -> Unit) {
-    PanelCard(Modifier.width(260.dp)) {
+private fun MoreToolsPanel(state: EditorUiState, overflow: List<Tool>, onPick: (Tool) -> Unit, onClose: () -> Unit) {
+    PanelCard(Modifier.width(280.dp)) {
         PanelHeader("More tools", onClose)
-        val tools = com.yume.app.data.Customization.toolOrder.filter { it in com.yume.app.data.Customization.hiddenTools }
+        // The tools that do not fit the bar, then the ones hidden in Settings.
+        val hidden = com.yume.app.data.Customization.hiddenTools
+        val tools = overflow.filter { it !in hidden } +
+            com.yume.app.data.Customization.toolOrder.filter { it in hidden }
         for (t in tools) {
             val (glyph, label, toolPanel) = toolChrome(t)
             val inUse = state.tool == t
@@ -1165,11 +1300,9 @@ private fun MoreToolsPanel(state: EditorUiState, onPick: (Tool) -> Unit, onClose
                 }
             ) { onPick(t) }
         }
-        Text(
-            "Show or hide tools in Settings, Layout.",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim,
-            modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+        PanelTip(
+            if (overflow.isNotEmpty()) "Tools that do not fit the bar wait here. Show or hide tools in Settings, Layout."
+            else "Show or hide tools in Settings, Layout."
         )
     }
 }
@@ -1193,4 +1326,5 @@ internal fun toolChrome(t: Tool): Triple<Glyph, String, PanelId?> = when (t) {
     Tool.Liquify -> Triple(Glyph.Liquify, "Liquify", PanelId.Liquify)
     Tool.Clone -> Triple(Glyph.Clone, "Clone", PanelId.Clone)
     Tool.Text -> Triple(Glyph.Text, "Text", null)
+    Tool.Picker -> Triple(Glyph.Droplet, "Colour picker", null)
 }

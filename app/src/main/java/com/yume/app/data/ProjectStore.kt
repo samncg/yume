@@ -50,8 +50,18 @@ data class LoadedGroup(
     val blend: LayerBlend,
     val visible: Boolean,
     val locked: Boolean,
-    val expanded: Boolean
+    val expanded: Boolean,
+    val animated: Boolean = false,
+    /** (frame, index of the cel in the layer list; -1 = blank). */
+    val celKeys: List<Pair<Int, Int>> = emptyList()
 )
+
+/** An animation folder's timeline in a manifest's group entry. */
+internal fun putAnimation(o: JSONObject, g: com.yume.app.engine.GroupSnapshotData) {
+    if (!g.animated) return
+    o.put("animated", true)
+    o.put("keys", JSONArray().apply { for ((f, i) in g.celKeys) put(JSONArray().put(f).put(i)) })
+}
 
 data class LoadedProject(
     val id: String,
@@ -242,6 +252,7 @@ class ProjectStore(private val context: Context) {
                         put("id", g.id); put("name", g.name); put("opacity", g.opacity.toDouble())
                         put("blend", g.blend.name); put("visible", g.visible); put("locked", g.locked)
                         put("expanded", g.expanded)
+                        putAnimation(this, g)
                     })
                 }
             })
@@ -386,6 +397,7 @@ class ProjectStore(private val context: Context) {
                         put("id", g.id); put("name", g.name); put("opacity", g.opacity.toDouble())
                         put("blend", g.blend.name); put("visible", g.visible); put("locked", g.locked)
                         put("expanded", g.expanded)
+                        putAnimation(this, g)
                     })
                 }
             })
@@ -404,23 +416,46 @@ class ProjectStore(private val context: Context) {
     fun openOutput(uri: Uri): java.io.OutputStream? = context.contentResolver.openOutputStream(uri)
     fun openInput(uri: Uri): java.io.InputStream? = context.contentResolver.openInputStream(uri)
 
-    /** Zips a project folder (it must not be open in the editor). */
-    fun backupProject(id: String, out: java.io.OutputStream): Boolean = Exporter.backup(projectDir(id), out)
+    /** The name a picked file goes by (for showing), or null. */
+    fun displayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
 
-    /** Restores a backup as a new project; returns its id, or null for a bad file. */
-    fun restoreProject(input: java.io.InputStream): String? {
+    /**
+     * Packs a project folder as a `.yume` file ([YumeFile]). The folder must
+     * be saved and not changing: closed, or written by the editor's save that
+     * holds its save lock around this. Synchronized with [saveHistory], so an
+     * undo history still being written after a close is never packed half done.
+     */
+    @Synchronized
+    fun backupProject(id: String, out: java.io.OutputStream, extra: Map<String, ByteArray> = emptyMap()): Boolean =
+        Exporter.backup(projectDir(id), out, extra)
+
+    /**
+     * Unpacks a `.yume` file (or an older backup zip) as a new project; returns
+     * its id, or null for a bad file. [suffix] is added to its name (a restored
+     * backup says so; an opened `.yume` keeps its name).
+     */
+    fun restoreProject(input: java.io.InputStream, suffix: String = " (restored)"): String? {
         val id = UUID.randomUUID().toString()
         val dir = projectDir(id)
         if (!Exporter.restore(input, dir)) return null
         runCatching {
             val m = File(dir, "manifest.json")
             val json = JSONObject(m.readText())
-            json.put("name", json.optString("name", "Untitled") + " (restored)")
+            json.put("name", json.optString("name", "Untitled") + suffix)
             json.put("updatedAt", System.currentTimeMillis())
             m.writeText(json.toString())
         }
         return id
     }
+
+    /** The project's name as its manifest gives it (after an import). */
+    fun projectName(id: String): String? = runCatching {
+        JSONObject(File(projectDir(id), "manifest.json").readText()).optString("name").ifBlank { null }
+    }.getOrNull()
 
     fun activityManager(): android.app.ActivityManager? =
         context.getSystemService(android.app.ActivityManager::class.java)
@@ -653,7 +688,13 @@ class ProjectStore(private val context: Context) {
                         blend = LayerBlend.fromName(o.optString("blend", "Normal")),
                         visible = o.optBoolean("visible", true),
                         locked = o.optBoolean("locked", false),
-                        expanded = o.optBoolean("expanded", true)
+                        expanded = o.optBoolean("expanded", true),
+                        animated = o.optBoolean("animated", false),
+                        celKeys = o.optJSONArray("keys")?.let { ka ->
+                            (0 until ka.length()).mapNotNull { k ->
+                                ka.optJSONArray(k)?.let { p -> p.optInt(0) to p.optInt(1, -1) }
+                            }
+                        } ?: emptyList()
                     )
                 )
             }
@@ -868,6 +909,7 @@ class ProjectStore(private val context: Context) {
                     put("visible", group.visible)
                     put("locked", group.locked)
                     put("expanded", group.expanded)
+                    putAnimation(this, group)
                 }
             )
         }
@@ -1180,7 +1222,7 @@ class ProjectStore(private val context: Context) {
             }
             val group = groups[layer.groupId]
             if (group != null && (!group.visible || group.opacity <= 0.002f)) continue
-            if (!layer.visible || layer.opacity <= 0.002f) continue
+            if (!layer.visible || layer.offFrame || layer.opacity <= 0.002f) continue
             // A visible layer can still be swapped out (for example right after
             // it is shown and before the next composite). Sample its file at
             // thumbnail resolution instead of leaving the preview blank.

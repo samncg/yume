@@ -74,6 +74,9 @@ class SurfaceRenderer(
      * only reads the tiles the user can actually see.
      */
     private val repeatShade = Paint().apply { color = 0x1F000000 }
+    private val docRect = Rect()
+    private val scenePaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+    private val playPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val repeatRect = Rect()
 
     /**
@@ -415,7 +418,12 @@ class SurfaceRenderer(
             if (engine.isTransparentBackground) {
                 canvas.drawRect(0f, 0f, engine.width.toFloat(), engine.height.toFloat(), checkerPaint)
             }
-            if (engine.compositeIsSparse) {
+            val played = session.playbackFrame()
+            if (played != null) {
+                // The animation playing: its prepared frame, scaled to the canvas.
+                docRect.set(0, 0, engine.width, engine.height)
+                canvas.drawBitmap(played, null, docRect, playPaint)
+            } else if (engine.compositeIsSparse) {
                 val rect = documentViewport(view, engine.width, engine.height)
                 engine.priorityRect.set(rect)
                 if (view.scale < MIP_ZOOM_THRESHOLD) {
@@ -465,6 +473,15 @@ class SurfaceRenderer(
                 canvas.drawBitmap(engine.composite, 0f, 0f, blitPaint)
             }
             if (engine.patternMode != 0) drawPatternRepeats(canvas)
+            if (played == null) session.onionOverlay()?.let { onion ->
+                docRect.set(0, 0, engine.width, engine.height)
+                canvas.drawBitmap(onion, null, docRect, playPaint)
+            }
+            session.scene3dOverlay()?.let { scene ->
+                docRect.set(0, 0, engine.width, engine.height)
+                scenePaint.alpha = (engine.scene3d.opacity * 255f).toInt().coerceIn(0, 255)
+                canvas.drawBitmap(scene, null, docRect, scenePaint)
+            }
 
             canvas.restore()
 

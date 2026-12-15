@@ -60,6 +60,19 @@ class MainActivity : ComponentActivity() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeOpenRequest(intent)
+    }
+
+    /** A file to open (from a file manager, via OpenFileActivity): the gallery imports it. */
+    private fun takeOpenRequest(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        com.yume.app.ui.IncomingFile.uri = uri
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -97,20 +110,24 @@ class MainActivity : ComponentActivity() {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         }
         com.yume.app.input.PenGestures.init(applicationContext)
+        // A .yume file handed over by OpenFileActivity (not again on rotation).
+        if (savedInstanceState == null) takeOpenRequest(intent)
         enableEdgeToEdge()
+        // Debug only: open a project straight away by its id (layout checks).
+        val openAtStart = if (debuggable) intent?.getStringExtra("open_project") else null
         setContent {
             YumeTheme {
-                YumeRoot()
+                YumeRoot(openAtStart)
             }
         }
     }
 }
 
 @Composable
-private fun YumeRoot() {
+private fun YumeRoot(openAtStart: String? = null) {
     val context = LocalContext.current
     val app = remember { context.applicationContext as YumeApp }
-    var projectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var projectId by rememberSaveable { mutableStateOf(openAtStart?.takeIf { app.projectStore.projectDir(it).exists() }) }
 
     // Gallery and editor crossfade. The incoming screen always draws on top, so
     // the gallery fades in over the editor's (opaque) curtain on the way out.
@@ -163,6 +180,9 @@ private fun EditorHost(app: YumeApp, openId: String, onLeave: (String?) -> Unit)
     DisposableEffect(Unit) {
         onDispose { controller.dispose() }
     }
+    // A file opened from a file manager while editing: this document is saved
+    // and closed, then the gallery opens the file.
+    val incoming = com.yume.app.ui.IncomingFile.uri
     val curtain = remember { Animatable(1f) }
     val curtainContent = com.yume.app.ui.rememberCurtainContent(app.projectStore, openId)
     var showCanvas by remember { mutableStateOf(false) }
@@ -201,6 +221,10 @@ private fun EditorHost(app: YumeApp, openId: String, onLeave: (String?) -> Unit)
                 }
             }
         )
+    }
+
+    LaunchedEffect(incoming) {
+        if (incoming != null) leave(null)
     }
 
     Box(Modifier.fillMaxSize()) {

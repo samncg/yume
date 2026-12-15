@@ -35,6 +35,15 @@ class Layer(
     /** True when a mask exists, without forcing it to decode. */
     val hasMask: Boolean get() = maskTiles != null
 
+    /**
+     * A cel of an animation folder that is not on the current frame. Not part
+     * of the layer's properties: the engine sets it from the timeline.
+     */
+    @Volatile var offFrame: Boolean = false
+
+    /** Drawn on the current frame: visible, and (for a cel) on this frame. */
+    val shown: Boolean get() = visible && !offFrame
+
     /** True when the mask pixels are already in memory (no decode). */
     val maskResident: Boolean get() = maskTiles?.isResident == true
 
@@ -157,8 +166,26 @@ class LayerGroup(
     var locked: Boolean = false,
     var expanded: Boolean = true
 ) {
-    fun snapshot(): GroupState = GroupState(this, name, opacity, blend, visible, locked, expanded)
+    /**
+     * An animation folder: its layers are cels, and [keys] say which cel is
+     * on which frame. Ordinary groups show all their layers on every frame.
+     */
+    var animated: Boolean = false
+
+    /** Sorted by frame; replaced, never changed in place (undo keeps old lists). */
+    var keys: List<CelKey> = emptyList()
+
+    fun snapshot(): GroupState = GroupState(this, name, opacity, blend, visible, locked, expanded, animated, keys)
 }
+
+/**
+ * From [frame] on (until the next key), the animation folder shows the cel
+ * with layer id [celId]; 0 shows nothing (a blank frame).
+ */
+data class CelKey(val frame: Int, val celId: Long)
+
+/** The longest animation, in frames. */
+const val MAX_FRAMES = 1000
 
 data class GroupState(
     val group: LayerGroup,
@@ -167,7 +194,9 @@ data class GroupState(
     val blend: LayerBlend,
     val visible: Boolean,
     val locked: Boolean,
-    val expanded: Boolean
+    val expanded: Boolean,
+    val animated: Boolean = false,
+    val keys: List<CelKey> = emptyList()
 ) {
     fun applyTo(target: LayerGroup = group) {
         target.name = name
@@ -176,6 +205,8 @@ data class GroupState(
         target.visible = visible
         target.locked = locked
         target.expanded = expanded
+        target.animated = animated
+        target.keys = keys
     }
 }
 

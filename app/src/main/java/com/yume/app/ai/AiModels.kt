@@ -15,7 +15,7 @@ import java.util.zip.ZipInputStream
  * The AI models Yume can use. They are not part of the app: each is
  * downloaded once, the first time a tool needs it, from its publisher's own
  * public release, checked against a pinned SHA-256 and kept on the device.
- * Everything runs on the tablet; nothing is ever uploaded.
+ * Everything runs on the device; nothing is ever uploaded.
  */
 enum class AiModel(
     val label: String,

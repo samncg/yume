@@ -101,6 +101,13 @@ class EditorController(
                 group.locked = saved.locked
                 group.expanded = saved.expanded
                 groupIdMap[saved.id] = group.id
+                // An animation folder: its keys name cels by their place in the layer list.
+                if (saved.animated) {
+                    group.animated = true
+                    group.keys = saved.celKeys
+                        .map { (f, i) -> com.yume.app.engine.CelKey(f, engine.layers.getOrNull(i)?.id ?: 0L) }
+                        .sortedBy { it.frame }
+                }
             }
             project.layers.forEachIndexed { index, data ->
                 val layer = engine.layers[index]
@@ -108,6 +115,8 @@ class EditorController(
                 // Group children take their opacity from the group.
                 if (layer.groupId != 0L) layer.opacity = 1f
             }
+            // Each animation folder shows its cel for the saved frame.
+            engine.applyFrame()
             if (engine.layers.isNotEmpty()) {
                 val index = project.activeIndex.coerceIn(0, engine.layers.size - 1)
                 engine.selectLayer(engine.layers[index].id)
@@ -183,6 +192,7 @@ class EditorController(
             // stroke does not pay for the allocation inside its first frame.
             _session.value?.warmup()
             runCatching { loadReference() }
+            _session.value?.let { runCatching { loadPackedSelection(it) } }
         }
     }
 
@@ -405,10 +415,11 @@ class EditorController(
         saveNowLocked(session, pictureSaved)
     }
 
+    /** Returns true when the whole document reached disk (and its history was written after it). */
     private fun saveNowLocked(
         session: DrawingSession,
         pictureSaved: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
-    ) {
+    ): Boolean {
         if (com.yume.app.data.Customization.persistToolSettings) {
             runCatching { com.yume.app.data.Customization.saveToolState(session.toolStateJson()) }
         }
@@ -429,8 +440,8 @@ class EditorController(
                 historyToSave = runCatching { session.historyForDiskNow(savedIds) }.getOrNull()
                 protectIds = runCatching { session.fileBackedHistoryIds() }.getOrDefault(emptySet())
             }
-        ) return
-        val snap = snapshot ?: return
+        ) return false
+        val snap = snapshot ?: return false
         val saved = runCatching { store.saveProject(projectId, snap) }.isSuccess
         pictureSaved?.complete(saved && store.lastSaveComplete)
         if (saved && store.lastSaveComplete) {
@@ -447,8 +458,10 @@ class EditorController(
             tileCache?.lastError = null
             _message.value = it
         }
+        val complete = saved && store.lastSaveComplete
+        var historySaved = historyToSave == null
         historyToSave?.let { history ->
-            runCatching { if (saved) store.saveHistory(projectId, history, store.historyStamp(projectId), protectIds) }
+            historySaved = runCatching { if (saved) store.saveHistory(projectId, history, store.historyStamp(projectId), protectIds) }.isSuccess && saved
             // The crops were copies for this write.
             history.entries.forEach { e -> e.tiles?.forEach { t -> t.before?.recycle(); t.after?.recycle() } }
         }
@@ -462,6 +475,34 @@ class EditorController(
                     store.writeLayerCache(projectId, layer.id, pixels)
                 }.getOrNull()
             }
+        }
+        return complete && historySaved
+    }
+
+    /**
+     * Writes the whole project as a `.yume` file: a full save first (pixels,
+     * undo history, guides and symmetry reach the project folder and the
+     * crash journal is folded in), then the folder is packed with the
+     * selection, all under the save lock so no autosave changes a file while
+     * it is read.
+     */
+    private suspend fun writeYume(session: DrawingSession, out: java.io.OutputStream): Boolean = saveMutex.withLock {
+        if (!saveNowLocked(session)) return@withLock false
+        var selection: android.graphics.Region? = null
+        session.runOnOwner { selection = session.engine.selection?.let { android.graphics.Region(it) } }
+        val extra = selection?.let { mapOf(com.yume.app.data.YumeFile.SELECTION to selectionJson(it).toByteArray()) } ?: emptyMap()
+        store.backupProject(projectId, out, extra)
+    }
+
+    /** Restores the selection a `.yume` file carried (once: the file is removed). */
+    private fun loadPackedSelection(session: DrawingSession) {
+        val f = java.io.File(store.projectDir(projectId), com.yume.app.data.YumeFile.SELECTION)
+        if (!f.exists()) return
+        val region = runCatching { selectionFromJson(f.readText()) }.getOrNull()
+        f.delete()
+        if (region != null && !region.isEmpty) session.post {
+            session.engine.setSelection(region)
+            session.requestState()
         }
     }
 
@@ -483,6 +524,7 @@ class EditorController(
 
     private suspend fun writeFormat(session: com.yume.app.engine.DrawingSession, format: com.yume.app.data.ExportFormat, out: java.io.OutputStream): Boolean =
         when (format) {
+            com.yume.app.data.ExportFormat.Yume -> writeYume(session, out)
             com.yume.app.data.ExportFormat.Png -> com.yume.app.data.Exporter.writePng(session, out)
             com.yume.app.data.ExportFormat.Jpeg, com.yume.app.data.ExportFormat.Webp ->
                 com.yume.app.data.Exporter.writeRaster(session, format, out)
@@ -497,6 +539,17 @@ class EditorController(
                 val scratch = java.io.File(store.cacheRoot(), "exports").apply { mkdirs() }
                 com.yume.app.data.Exporter.writeOra(session, store.projectDir(projectId), out, scratch)
             }
+            com.yume.app.data.ExportFormat.AnimGif, com.yume.app.data.ExportFormat.AnimMp4,
+            com.yume.app.data.ExportFormat.AnimWebp, com.yume.app.data.ExportFormat.AnimPngs,
+            com.yume.app.data.ExportFormat.AnimApng, com.yume.app.data.ExportFormat.AnimSheet -> {
+                val scratch = java.io.File(store.cacheRoot(), "exports").apply { mkdirs() }
+                val engine = session.engine
+                val range = if (exportRangeOnly.value && engine.hasPlayRange) engine.playRange() else null
+                val sound = engine.audioFile?.takeIf { !engine.audioMuted }?.let { audioFile(it) }
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.yume.app.data.AnimationExport.write(session, format, out, scratch, range, sound)
+                }
+            }
             com.yume.app.data.ExportFormat.Timelapse -> {
                 val tmp = java.io.File(store.cacheRoot(), "exports/timelapse-tmp.mp4").apply { parentFile?.mkdirs() }
                 val ok = com.yume.app.data.Exporter.encodeTimelapse(timelapseDir(), tmp)
@@ -505,6 +558,43 @@ class EditorController(
                 ok
             }
         }
+
+    /** Animation exports cover only the play range (when one is set). */
+    val exportRangeOnly = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** The document's sound file, by the name the document keeps. */
+    fun audioFile(name: String): java.io.File = java.io.File(store.projectDir(projectId), name)
+
+    /**
+     * Copies the sound at [uri] into the document (replacing any it had) and
+     * gives it to the animation; false when it cannot be read as sound.
+     */
+    suspend fun importAudio(uri: Uri): Boolean = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val session = _session.value ?: return@withContext false
+        val display = store.displayName(uri) ?: "Sound"
+        val ext = display.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 && it.all { ch -> ch.isLetterOrDigit() } } ?: "audio"
+        val dir = store.projectDir(projectId)
+        val name = "sound_${System.currentTimeMillis()}.$ext"
+        val target = java.io.File(dir, name)
+        val copied = runCatching { store.openInput(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } != null }.getOrDefault(false)
+        if (!copied || com.yume.app.data.AnimationAudio.durationMs(target) <= 0L) {
+            target.delete()
+            return@withContext false
+        }
+        // The old sound goes once the new one is in place.
+        val old = session.engine.audioFile
+        session.setAudio(name, display.substringBeforeLast('.'))
+        if (old != null && old != name) java.io.File(dir, old).delete()
+        true
+    }
+
+    /** Takes the sound off the animation and deletes its file. */
+    fun removeAudio() {
+        val session = _session.value ?: return
+        val old = session.engine.audioFile ?: return
+        session.setAudio(null, null)
+        java.io.File(store.projectDir(projectId), old).delete()
+    }
 
     private fun exportName(format: com.yume.app.data.ExportFormat): String {
         val safe = (_session.value?.title ?: "Yume").replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifBlank { "Yume" }
@@ -535,7 +625,7 @@ class EditorController(
         scope.launch {
             val dir = java.io.File(store.cacheRoot(), "exports").apply { mkdirs() }
             // Old shares are no longer needed once a new one is made.
-            dir.listFiles()?.forEach { if (it.name != "timelapse-tmp.mp4") it.delete() }
+            dir.listFiles()?.forEach { if (it.name != "timelapse-tmp.mp4" && it.name != "animation-tmp.mp4") it.delete() }
             val file = java.io.File(dir, exportName(format))
             val ok = runCatching { java.io.FileOutputStream(file).use { writeFormat(session, format, it) } }.getOrDefault(false)
             _busy.value = false
@@ -704,4 +794,24 @@ class EditorController(
         const val JOURNAL_MAX_BYTES = 96L * 1024L * 1024L
         val SaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
+}
+
+/** A selection as the rectangles of its region: {"rects": [[l, t, r, b], …]}. */
+internal fun selectionJson(region: android.graphics.Region): String {
+    val rects = org.json.JSONArray()
+    val it = android.graphics.RegionIterator(region)
+    val r = android.graphics.Rect()
+    while (it.next(r)) rects.put(org.json.JSONArray().put(r.left).put(r.top).put(r.right).put(r.bottom))
+    return org.json.JSONObject().put("rects", rects).toString()
+}
+
+/** The region [selectionJson] wrote. */
+internal fun selectionFromJson(json: String): android.graphics.Region {
+    val region = android.graphics.Region()
+    val rects = org.json.JSONObject(json).optJSONArray("rects") ?: return region
+    for (i in 0 until rects.length()) {
+        val a = rects.optJSONArray(i) ?: continue
+        region.op(a.optInt(0), a.optInt(1), a.optInt(2), a.optInt(3), android.graphics.Region.Op.UNION)
+    }
+    return region
 }

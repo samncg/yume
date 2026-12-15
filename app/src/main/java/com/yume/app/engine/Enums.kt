@@ -3,10 +3,11 @@ package com.yume.app.engine
 import android.graphics.BlendMode
 
 /** Which tool the canvas is currently using. */
-enum class Tool { Brush, Eraser, Smudge, Selection, Transform, Fill, Gradient, Shape, Liquify, Text, Clone }
+/** Picker: a tap (or drag) on the canvas takes the colour under it (the eyedropper as a tool). */
+enum class Tool { Brush, Eraser, Smudge, Selection, Transform, Fill, Gradient, Shape, Liquify, Text, Clone, Picker }
 
 /** What the transform tool's handles do: move/pinch only, corners, or a bending grid. */
-enum class TransformMode(val label: String) { Free("Free"), Distort("Distort"), Warp("Warp") }
+enum class TransformMode(val label: String) { Free("Free"), Distort("Distort"), Warp("Warp"), Tilt3D("3D") }
 
 /** Shape used when dragging out a selection. */
 enum class SelectionShape(val label: String) {

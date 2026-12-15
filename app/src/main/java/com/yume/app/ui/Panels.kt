@@ -1,5 +1,36 @@
 package com.yume.app.ui
 
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Texture
+import androidx.compose.material.icons.rounded.FormatColorFill
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Pattern
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.Interests
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Tonality
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.InvertColors
 import androidx.compose.material.icons.rounded.LightMode
@@ -130,9 +161,9 @@ import com.yume.app.engine.Tool
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class PanelId { Layers, Brush, Color, Adjust, Selection, Actions, History, Fill, Gradient, Shape, Liquify, Guides, Clone, MoreTools }
+enum class PanelId { Layers, Brush, Color, Adjust, Selection, Actions, History, Fill, Gradient, Shape, Liquify, Guides, Clone, MoreTools, Scene3D }
 
-internal const val PANEL_WIDTH = 348
+internal const val PANEL_WIDTH = 372
 
 /** Approximate row height, used to turn a drag distance into whole rows. */
 private val LAYER_ROW_HEIGHT = 48.dp
@@ -168,7 +199,7 @@ fun LayersPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Un
             Spacer(Modifier.height(8.dp))
         }
         val active = state.activeNode
-        if (active != null) {
+        if (active != null) PanelSection(active.name, if (active.isGroup) Icons.Rounded.Category else Icons.Rounded.Layers) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BlendMenu(active.blend) { blend ->
                     if (active.isGroup) session.setGroupBlend(active.id, blend)
@@ -213,7 +244,7 @@ fun LayersPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Un
                     text = "Opacity is set by the group",
                     style = MaterialTheme.typography.bodySmall,
                     color = YumeColors.textDim,
-                    modifier = Modifier.padding(vertical = 12.dp)
+                    modifier = Modifier.padding(vertical = 6.dp)
                 )
             } else {
                 YumeSlider(
@@ -227,8 +258,8 @@ fun LayersPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Un
                     valueLabel = formatPercent(active.opacity)
                 )
             }
-            DividerLine()
         }
+        Spacer(Modifier.height(4.dp))
 
         val density = LocalDensity.current
         val rowPx = with(density) { LAYER_ROW_HEIGHT.toPx() }
@@ -1032,114 +1063,110 @@ fun BrushPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Uni
             val settingsScroll = rememberScrollState()
             Row(Modifier.weight(1f)) {
             Column(Modifier.weight(1f).edgeBlur(settingsScroll, 18.dp).verticalScroll(settingsScroll)) {
-            YumeSlider(
-                value = state.assist,
-                onChange = { session.updateAssist(it) },
-                label = "Stroke assist",
-                valueLabel = formatPercent(state.assist)
-            )
-            YumeSlider(
-                value = preset.size,
-                onChange = { session.setBrushSize(it) },
-                label = "Size",
-                valueLabel = "${preset.size.roundToInt()} px",
-                min = 1f,
-                max = 900f
-            )
-            YumeSlider(
-                value = preset.opacity,
-                onChange = { session.setBrushOpacity(it) },
-                label = "Opacity",
-                valueLabel = formatPercent(preset.opacity),
-                min = 0.02f
-            )
-            YumeSlider(
-                value = preset.flow,
-                onChange = { v -> session.updatePreset { it.copy(flow = v) } },
-                label = "Flow",
-                valueLabel = formatPercent(preset.flow)
-            )
-            YumeSlider(
-                value = preset.hardness,
-                onChange = { v -> session.updatePreset { it.copy(hardness = v) } },
-                label = "Hardness",
-                valueLabel = formatPercent(preset.hardness)
-            )
-            YumeSlider(
-                value = preset.spacing,
-                onChange = { v -> session.updatePreset { it.copy(spacing = v) } },
-                label = "Spacing",
-                valueLabel = formatPercent(preset.spacing),
-                max = 0.6f
-            )
-            if (advanced) {
+            PanelSection("Basics", Icons.Rounded.Brush) {
+                YumeSlider(
+                    value = preset.size,
+                    onChange = { session.setBrushSize(it) },
+                    label = "Size",
+                    valueLabel = "${preset.size.roundToInt()} px",
+                    min = 1f,
+                    max = 900f
+                )
+                YumeSlider(
+                    value = preset.opacity,
+                    onChange = { session.setBrushOpacity(it) },
+                    label = "Opacity",
+                    valueLabel = formatPercent(preset.opacity),
+                    min = 0.02f
+                )
+                YumeSlider(
+                    value = preset.flow,
+                    onChange = { v -> session.updatePreset { it.copy(flow = v) } },
+                    label = "Flow",
+                    valueLabel = formatPercent(preset.flow)
+                )
+                YumeSlider(
+                    value = preset.hardness,
+                    onChange = { v -> session.updatePreset { it.copy(hardness = v) } },
+                    label = "Hardness",
+                    valueLabel = formatPercent(preset.hardness)
+                )
+            }
+            PanelSection("Stroke", Icons.Rounded.Gesture) {
+                YumeSlider(
+                    value = state.assist,
+                    onChange = { session.updateAssist(it) },
+                    label = "Stroke assist",
+                    valueLabel = formatPercent(state.assist)
+                )
+                YumeSlider(
+                    value = preset.spacing,
+                    onChange = { v -> session.updatePreset { it.copy(spacing = v) } },
+                    label = "Spacing",
+                    valueLabel = formatPercent(preset.spacing),
+                    max = 0.6f
+                )
                 YumeSlider(
                     value = preset.smoothing,
                     onChange = { v -> session.updatePreset { it.copy(smoothing = v) } },
                     label = "Streamline",
                     valueLabel = formatPercent(preset.smoothing)
                 )
-                YumeSlider(
-                    value = preset.grain,
-                    onChange = { v -> session.updatePreset { it.copy(grain = v) } },
-                    label = "Grain",
-                    valueLabel = formatPercent(preset.grain)
-                )
-                YumeSlider(
-                    value = preset.jitter,
-                    onChange = { v -> session.updatePreset { it.copy(jitter = v) } },
-                    label = "Jitter",
-                    valueLabel = formatPercent(preset.jitter)
-                )
-                YumeSlider(
-                    value = preset.pressureSize,
-                    onChange = { v -> session.updatePreset { it.copy(pressureSize = v) } },
-                    label = "Pressure → Size",
-                    valueLabel = formatPercent(preset.pressureSize)
-                )
-                YumeSlider(
-                    value = preset.pressureOpacity,
-                    onChange = { v -> session.updatePreset { it.copy(pressureOpacity = v) } },
-                    label = "Pressure → Opacity",
-                    valueLabel = formatPercent(preset.pressureOpacity)
-                )
-                YumeSlider(
-                    value = preset.tiltSize,
-                    onChange = { v -> session.updatePreset { it.copy(tiltSize = v) } },
-                    label = "Tilt → Size",
-                    valueLabel = formatPercent(preset.tiltSize)
-                )
-                YumeSlider(
-                    value = preset.tiltOpacity,
-                    onChange = { v -> session.updatePreset { it.copy(tiltOpacity = v) } },
-                    label = "Tilt → Opacity",
-                    valueLabel = formatPercent(preset.tiltOpacity)
-                )
-                if (preset.category == BrushCategory.Smudge) {
-                    YumeSlider(
-                        value = preset.smudgeAmount,
-                        onChange = { v -> session.updatePreset { it.copy(smudgeAmount = v) } },
-                        label = "Smudge strength",
-                        valueLabel = formatPercent(preset.smudgeAmount)
-                    )
-                }
             }
             if (advanced) {
-                DividerLine()
-                BrushExtras(preset, session)
+                PanelSection("Pressure & tilt", Icons.Rounded.TouchApp) {
+                    YumeSlider(
+                        value = preset.pressureSize,
+                        onChange = { v -> session.updatePreset { it.copy(pressureSize = v) } },
+                        label = "Pressure → Size",
+                        valueLabel = formatPercent(preset.pressureSize)
+                    )
+                    YumeSlider(
+                        value = preset.pressureOpacity,
+                        onChange = { v -> session.updatePreset { it.copy(pressureOpacity = v) } },
+                        label = "Pressure → Opacity",
+                        valueLabel = formatPercent(preset.pressureOpacity)
+                    )
+                    YumeSlider(
+                        value = preset.tiltSize,
+                        onChange = { v -> session.updatePreset { it.copy(tiltSize = v) } },
+                        label = "Tilt → Size",
+                        valueLabel = formatPercent(preset.tiltSize)
+                    )
+                    YumeSlider(
+                        value = preset.tiltOpacity,
+                        onChange = { v -> session.updatePreset { it.copy(tiltOpacity = v) } },
+                        label = "Tilt → Opacity",
+                        valueLabel = formatPercent(preset.tiltOpacity)
+                    )
+                }
+                PanelSection("Texture & extras", Icons.Rounded.Texture) {
+                    YumeSlider(
+                        value = preset.grain,
+                        onChange = { v -> session.updatePreset { it.copy(grain = v) } },
+                        label = "Grain",
+                        valueLabel = formatPercent(preset.grain)
+                    )
+                    YumeSlider(
+                        value = preset.jitter,
+                        onChange = { v -> session.updatePreset { it.copy(jitter = v) } },
+                        label = "Jitter",
+                        valueLabel = formatPercent(preset.jitter)
+                    )
+                    if (preset.category == BrushCategory.Smudge) {
+                        YumeSlider(
+                            value = preset.smudgeAmount,
+                            onChange = { v -> session.updatePreset { it.copy(smudgeAmount = v) } },
+                            label = "Smudge strength",
+                            valueLabel = formatPercent(preset.smudgeAmount)
+                        )
+                    }
+                    BrushExtras(preset, session)
+                }
             }
-            Text(
-                text = if (advanced) "Fewer settings" else "More settings",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.accent,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(9.dp))
-                    .clickable { advanced = !advanced }
-                    .padding(vertical = 7.dp)
-            )
-            DividerLine()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallButton(if (advanced) "Fewer settings" else "More settings…") { advanced = !advanced }
                 SmallButton("Save as new") {
                     newName = preset.name
                     showSaveDialog = true
@@ -1548,13 +1575,12 @@ fun ColorPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Uni
                 color = YumeColors.textDim
             )
         }
-        DividerLine()
+        Spacer(Modifier.height(6.dp))
         PaletteSection(current = current, onPick = { picked -> adopt(picked); outsideChange++ })
         if (state.recentColors.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            SectionLabel("Recent")
-            Spacer(Modifier.height(8.dp))
-            SwatchGrid(state.recentColors) { picked -> adopt(picked); outsideChange++ }
+            PanelSection("Recent", Icons.Rounded.History) {
+                SwatchGrid(state.recentColors) { picked -> adopt(picked); outsideChange++ }
+            }
         }
     }
 }
@@ -1761,9 +1787,7 @@ private fun PaletteSection(current: Int, onPick: (Int) -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        SectionLabel("Palettes")
-        Spacer(Modifier.weight(1f))
+    PanelSection("Palettes", Icons.Rounded.Palette, trailing = {
         Text(
             text = if (editing) "Done" else "Edit",
             style = MaterialTheme.typography.labelMedium,
@@ -1773,8 +1797,7 @@ private fun PaletteSection(current: Int, onPick: (Int) -> Unit) {
                 .clickable { editing = !editing }
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )
-    }
-    Spacer(Modifier.height(6.dp))
+    }) {
     Row(
         Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1849,6 +1872,7 @@ private fun PaletteSection(current: Int, onPick: (Int) -> Unit) {
                 renaming = false
             }
         )
+    }
     }
 }
 
@@ -2003,25 +2027,25 @@ internal fun AdjustContent(
                 PendingNote(mine) { editing = true; kind = mine }
             }
             for ((group, kinds) in groups) {
-                SectionLabel(group)
-                Spacer(Modifier.height(6.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    kinds.chunked(2).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (k in row) {
-                                AdjustTile(k, samplesReady, Modifier.weight(1f), state.pendingAdjust == k) { open(k) }
+                PanelSection(group, adjustIcon(kinds.first())) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        kinds.chunked(2).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (k in row) {
+                                    AdjustTile(k, samplesReady, Modifier.weight(1f), state.pendingAdjust == k) { open(k) }
+                                }
+                                if (row.size == 1) Spacer(Modifier.weight(1f))
                             }
-                            if (row.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
             }
             if (groups.any { AdjustmentKind.Hue in it.second }) {
-                DividerLine()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallButton("Invert colours") { session.invertColors() }
-                    SmallButton("Grayscale") { session.grayscale() }
+                PanelSection("Quick", Icons.Rounded.Tune) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallButton("Invert colours") { session.invertColors() }
+                        SmallButton("Grayscale") { session.grayscale() }
+                    }
                 }
             }
             return@Column
@@ -2033,24 +2057,25 @@ internal fun AdjustContent(
             Spacer(Modifier.width(6.dp))
             Text(kind.label, style = MaterialTheme.typography.titleMedium, color = YumeColors.text, modifier = Modifier.weight(1f))
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (state.adjustAllLayers) "Previewing on every visible layer." else "Previewing on “${state.activeLayer?.name ?: "-"}”.",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
-        )
-        Spacer(Modifier.height(8.dp))
-        SegmentedRow(
-            options = listOf("This layer", "All layers"),
-            selectedIndex = if (state.adjustAllLayers) 1 else 0,
-            onSelect = {
-                session.chooseAdjustAllLayers(it == 1)
-                if (!kind.isEffect) amount = 0f
-                else if (amount != 0f) session.previewAdjustment(kind, amount)
-            }
-        )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(4.dp))
+        PanelSection("Apply to", Icons.Rounded.Layers) {
+            SegmentedRow(
+                options = listOf("This layer", "All layers"),
+                selectedIndex = if (state.adjustAllLayers) 1 else 0,
+                onSelect = {
+                    session.chooseAdjustAllLayers(it == 1)
+                    if (!kind.isEffect) amount = 0f
+                    else if (amount != 0f) session.previewAdjustment(kind, amount)
+                }
+            )
+            Text(
+                text = if (state.adjustAllLayers) "Previewing on every visible layer." else "Previewing on “${state.activeLayer?.name ?: "-"}”.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YumeColors.textDim
+            )
+        }
         val longEdge = maxOf(state.width, state.height)
+        PanelSection("Settings", adjustIcon(kind)) {
         if (kind.isTone) {
             ToneEditor(kind, state) { lut ->
                 amount = 1f
@@ -2121,6 +2146,7 @@ internal fun AdjustContent(
                 )
             }
         }
+        }
         Spacer(Modifier.height(8.dp))
         val pending = state.pendingAdjust == kind
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2153,12 +2179,7 @@ internal fun AdjustContent(
         if (kind == AdjustmentKind.Noise || kind == AdjustmentKind.Sharpen ||
             kind == AdjustmentKind.MotionBlur || kind.isEffect
         ) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "The preview is approximate; Apply gives the exact result.",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.textDim
-            )
+            PanelTip("The preview is approximate; Apply gives the exact result.")
         }
     }
 }
@@ -2467,6 +2488,7 @@ private fun historyGlyph(kind: EditKind): Glyph = when (kind) {
     EditKind.Transform -> Glyph.Transform
     EditKind.Adjust -> Glyph.Wand
     EditKind.Import -> Glyph.Picture
+    EditKind.Timeline -> Glyph.History
 }
 
 @Composable
@@ -2475,12 +2497,14 @@ internal fun SmallButton(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Box(
         Modifier
-            .clip(RoundedCornerShape(9.dp))
+            .pressBounce(source, 0.9f)
+            .clip(RoundedCornerShape(11.dp))
             .background(if (enabled) YumeColors.panelAlt else Color(0xFF1D1D22))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Text(
             text = text,
@@ -2494,64 +2518,58 @@ internal fun SmallButton(
 
 @Composable
 fun FillPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
-    PanelCard(Modifier.width(PANEL_WIDTH.dp)) {
+    PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         PanelHeader("Paint bucket", onClose)
-        YumeSlider(
-            value = state.fillTolerance / TOLERANCE_MAX.toFloat(),
-            onChange = { session.chooseFillTolerance((it * TOLERANCE_MAX).roundToInt()) },
-            label = "Tolerance",
-            valueLabel = "${tolerancePercent(state.fillTolerance)}%",
-            min = 0.01f,
-            max = 1f
-        )
-        Spacer(Modifier.height(4.dp))
-        YumeSlider(
-            value = state.fillGap / com.yume.app.engine.FILL_GAP_MAX.toFloat(),
-            onChange = { session.chooseFillGap((it * com.yume.app.engine.FILL_GAP_MAX).roundToInt()) },
-            label = "Close gaps",
-            valueLabel = if (state.fillGap == 0) "Off" else "${state.fillGap} px",
-            min = 0f,
-            max = 1f
-        )
-        Spacer(Modifier.height(4.dp))
-        YumeSlider(
-            value = state.fillExpand / 4f,
-            onChange = { session.chooseFillExpand((it * 4f).roundToInt()) },
-            label = "Grow under edges",
-            valueLabel = "${state.fillExpand} px",
-            min = 0f,
-            max = 1f
-        )
-        Spacer(Modifier.height(8.dp))
-        SectionLabel("Sample")
-        Spacer(Modifier.height(6.dp))
-        SegmentedRow(
-            options = listOf("All layers", "Current layer"),
-            selectedIndex = if (state.fillLayerOnly) 1 else 0,
-            onSelect = { session.chooseFillLayerOnly(it == 1) }
-        )
-        Spacer(Modifier.height(4.dp))
-        val ref = state.referenceLayer
-        if (ref != null && !state.fillLayerOnly) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Following the lines of the reference layer “$ref”.",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.accent
+        PanelSection("Fill", Icons.Rounded.FormatColorFill) {
+            YumeSlider(
+                value = state.fillTolerance / TOLERANCE_MAX.toFloat(),
+                onChange = { session.chooseFillTolerance((it * TOLERANCE_MAX).roundToInt()) },
+                label = "Tolerance",
+                valueLabel = "${tolerancePercent(state.fillTolerance)}%",
+                min = 0.01f,
+                max = 1f
+            )
+            YumeSlider(
+                value = state.fillGap / com.yume.app.engine.FILL_GAP_MAX.toFloat(),
+                onChange = { session.chooseFillGap((it * com.yume.app.engine.FILL_GAP_MAX).roundToInt()) },
+                label = "Close gaps",
+                valueLabel = if (state.fillGap == 0) "Off" else "${state.fillGap} px",
+                min = 0f,
+                max = 1f
+            )
+            YumeSlider(
+                value = state.fillExpand / 4f,
+                onChange = { session.chooseFillExpand((it * 4f).roundToInt()) },
+                label = "Grow under edges",
+                valueLabel = "${state.fillExpand} px",
+                min = 0f,
+                max = 1f,
+                steps = 4
             )
         }
-        Spacer(Modifier.height(4.dp))
-        ToggleRow(Glyph.Select, "Tap inside a selection fills it", state.fillSelection) {
-            session.chooseFillSelection(it)
+        PanelSection("Sample from", Icons.Rounded.Layers) {
+            SegmentedRow(
+                options = listOf("All layers", "Current layer"),
+                selectedIndex = if (state.fillLayerOnly) 1 else 0,
+                onSelect = { session.chooseFillLayerOnly(it == 1) }
+            )
+            val ref = state.referenceLayer
+            if (ref != null && !state.fillLayerOnly) {
+                Text(
+                    text = "Following the lines of the reference layer “$ref”.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YumeColors.accent
+                )
+            }
+            ToggleRow(Glyph.Select, "Tap inside a selection fills it", state.fillSelection) {
+                session.chooseFillSelection(it)
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Tap to fill a region with the current colour; press and drag sideways " +
+        PanelTip(
+            "Tap to fill a region with the current colour; press and drag sideways " +
                 "to set the threshold as you watch. You can also drag the colour chip onto " +
                 "the canvas from any tool. Mark a layer as Reference (Layers panel) to fill " +
-                "between its lines while painting on another layer.",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
+                "between its lines while painting on another layer."
         )
     }
 }
@@ -2562,12 +2580,12 @@ fun FillPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit
 fun GradientPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
     PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         PanelHeader("Gradient", onClose)
+        PanelSection("Gradient", Icons.Rounded.Gradient) {
         SegmentedRow(
             options = com.yume.app.engine.Gradients.Kind.entries.map { it.label },
             selectedIndex = state.gradientKind.ordinal,
             onSelect = { session.chooseGradientKind(com.yume.app.engine.Gradients.Kind.entries[it]) }
         )
-        Spacer(Modifier.height(12.dp))
         // The gradient as it will be drawn: start (the current colour) on the
         // left, the end colour on the right, over a checkerboard so a
         // transparent end shows.
@@ -2600,9 +2618,8 @@ fun GradientPanel(state: EditorUiState, session: DrawingSession, onClose: () -> 
             Spacer(Modifier.weight(1f))
             Text("End", style = MaterialTheme.typography.labelSmall, color = YumeColors.textDim)
         }
-        Spacer(Modifier.height(10.dp))
-        SectionLabel("End colour")
-        Spacer(Modifier.height(8.dp))
+        }
+        PanelSection("End colour", Icons.Rounded.Palette) {
         // A full picker for the end colour, right here.
         val endHsv = remember(state.gradientSecond) {
             FloatArray(3).also { android.graphics.Color.colorToHSV(state.gradientSecond or 0xFF000000.toInt(), it) }
@@ -2644,15 +2661,13 @@ fun GradientPanel(state: EditorUiState, session: DrawingSession, onClose: () -> 
             SmallButton("Swap") { session.swapGradientColors() }
         }
         if (state.recentColors.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             SwatchGrid(state.recentColors) { picked -> session.chooseGradientSecond(picked) }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Drag across the canvas: from the current colour to the end colour. " +
-                "The gradient covers the layer, clipped to the selection.",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
+        }
+        PanelTip(
+            "Drag across the canvas: from the current colour to the end colour. " +
+                "The gradient covers the layer, clipped to the selection."
         )
     }
 }
@@ -2663,36 +2678,30 @@ fun GradientPanel(state: EditorUiState, session: DrawingSession, onClose: () -> 
 fun ClonePanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
     PanelCard(Modifier.width(PANEL_WIDTH.dp)) {
         PanelHeader("Clone", onClose)
-        Text(
-            text = if (state.cloneSourceSet) {
-                "Painting copies from the marked spot, at the same distance and " +
-                    "direction as your first stroke. Hold still on the canvas to pick " +
-                    "a new spot."
-            } else {
-                "Tap the canvas (or hold still on it) to choose where to copy from, " +
-                    "then paint where you want the copy."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
-        )
-        Spacer(Modifier.height(10.dp))
-        SectionLabel("Copy from")
-        Spacer(Modifier.height(6.dp))
-        SegmentedRow(
-            options = listOf("Current layer", "All layers"),
-            selectedIndex = if (state.cloneAllLayers) 1 else 0,
-            onSelect = { session.chooseCloneAllLayers(it == 1) }
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "The brush's shape, size and opacity shape the copy (Brush panel).",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
-        )
-        DividerLine()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("Clear source", enabled = state.cloneSourceSet) { session.clearCloneSource() }
+        PanelSection("Copy from", Icons.Rounded.ContentCopy) {
+            SegmentedRow(
+                options = listOf("Current layer", "All layers"),
+                selectedIndex = if (state.cloneAllLayers) 1 else 0,
+                onSelect = { session.chooseCloneAllLayers(it == 1) }
+            )
+            Text(
+                text = if (state.cloneSourceSet) "A source spot is set." else "No source yet: tap the canvas to set one.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.cloneSourceSet) YumeColors.accent else YumeColors.textDim
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Clear source", enabled = state.cloneSourceSet) { session.clearCloneSource() }
+            }
         }
+        PanelTip(
+            if (state.cloneSourceSet) {
+                "Painting copies from the marked spot, at the same distance and direction as your first " +
+                    "stroke. Hold still on the canvas to pick a new spot. The brush's shape, size and opacity shape the copy."
+            } else {
+                "Tap the canvas (or hold still on it) to choose where to copy from, then paint where you want the copy. " +
+                    "The brush's shape, size and opacity shape the copy."
+            }
+        )
     }
 }
 
@@ -2700,52 +2709,55 @@ fun ClonePanel(state: EditorUiState, session: DrawingSession, onClose: () -> Uni
 fun LiquifyPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
     PanelCard(Modifier.width(PANEL_WIDTH.dp)) {
         PanelHeader("Liquify", onClose)
-        val modes = com.yume.app.engine.LiquifyMode.entries
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            modes.chunked(3).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row.forEach { m ->
-                        val selected = m == state.liquifyMode
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) YumeColors.accentSoft else YumeColors.panelAlt)
-                                .clickable { session.setLiquifyMode(m) }
-                                .padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                m.label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) YumeColors.accent else YumeColors.text
-                            )
+        PanelSection("Mode", Icons.Rounded.Waves) {
+            val modes = com.yume.app.engine.LiquifyMode.entries
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                modes.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { m ->
+                            val selected = m == state.liquifyMode
+                            val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .pressBounce(source, 0.92f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (selected) YumeColors.accentSoft else YumeColors.panelAlt)
+                                    .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current) { session.setLiquifyMode(m) }
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    m.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (selected) YumeColors.accent else YumeColors.text
+                                )
+                            }
                         }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        YumeSlider(
-            value = state.liquifySize,
-            onChange = { session.setLiquifySize(it) },
-            label = "Size",
-            valueLabel = "${state.liquifySize.roundToInt()} px",
-            min = 16f,
-            max = 800f
-        )
-        YumeSlider(
-            value = state.liquifyStrength,
-            onChange = { session.setLiquifyStrength(it) },
-            label = "Strength",
-            valueLabel = formatPercent(state.liquifyStrength)
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Drag on the canvas to push pixels; twirl, pinch and expand also work held in place. " +
-                "Restore brings back the layer as it was when you started liquifying it.",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
+        PanelSection("Brush", Icons.Rounded.Brush) {
+            YumeSlider(
+                value = state.liquifySize,
+                onChange = { session.setLiquifySize(it) },
+                label = "Size",
+                valueLabel = "${state.liquifySize.roundToInt()} px",
+                min = 16f,
+                max = 800f
+            )
+            YumeSlider(
+                value = state.liquifyStrength,
+                onChange = { session.setLiquifyStrength(it) },
+                label = "Strength",
+                valueLabel = formatPercent(state.liquifyStrength)
+            )
+        }
+        PanelTip(
+            "Drag on the canvas to push pixels; twirl, pinch and expand also work held in place. " +
+                "Restore brings back the layer as it was when you started liquifying it."
         )
     }
 }
@@ -2756,134 +2768,112 @@ fun LiquifyPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
 fun GuidesPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
     PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         PanelHeader("Guides", onClose)
-        // Eight guides: two rows of four.
-        val modes = com.yume.app.engine.GuideMode.entries
-        for (row in 0..1) {
-            val part = modes.subList(row * 4, row * 4 + 4)
+        PanelSection("Guide", Icons.Rounded.GridOn) {
+            // Eight guides: two rows of four.
+            val modes = com.yume.app.engine.GuideMode.entries
+            for (row in 0..1) {
+                val part = modes.subList(row * 4, row * 4 + 4)
+                SegmentedRow(
+                    options = part.map { it.label },
+                    selectedIndex = part.indexOf(state.guideMode),
+                    onSelect = { session.setGuideMode(part[it]) }
+                )
+            }
+            when (state.guideMode) {
+                com.yume.app.engine.GuideMode.Grid, com.yume.app.engine.GuideMode.Isometric -> {
+                    YumeSlider(
+                        value = state.gridSize,
+                        onChange = { session.setGridSize(it) },
+                        label = "Grid size",
+                        valueLabel = "${state.gridSize.roundToInt()} px",
+                        min = 16f,
+                        max = 1024f
+                    )
+                }
+                com.yume.app.engine.GuideMode.Perspective -> {
+                    SectionLabel("Vanishing points")
+                    SegmentedRow(
+                        options = listOf("1 point", "2 points", "3 points"),
+                        selectedIndex = state.vanishingPoints - 1,
+                        onSelect = { session.setVanishingPoints(it + 1) }
+                    )
+                }
+                com.yume.app.engine.GuideMode.Fisheye -> {
+                    SectionLabel("Vanishing points")
+                    SegmentedRow(
+                        options = listOf("4 points", "5 points"),
+                        selectedIndex = state.fisheyePoints - 4,
+                        onSelect = { session.setFisheyePoints(it + 4) }
+                    )
+                }
+                else -> Unit
+            }
+            if (state.guideMode != com.yume.app.engine.GuideMode.Off) {
+                ToggleRow(Glyph.Guides, "Assisted drawing", state.guideAssist) { session.setGuideAssist(it) }
+            }
+            PanelTip(
+                when (state.guideMode) {
+                    com.yume.app.engine.GuideMode.Off -> "Pick a guide to draw over the canvas."
+                    com.yume.app.engine.GuideMode.Grid -> "With assisted drawing, strokes run along the grid."
+                    com.yume.app.engine.GuideMode.Perspective ->
+                        "Drag the vanishing points while this panel is open. Assisted strokes head to the nearest point, or run vertically."
+                    com.yume.app.engine.GuideMode.Ruler ->
+                        "Drag the ruler's ends while this panel is open. Strokes that start on the ruler follow it; others run parallel."
+                    com.yume.app.engine.GuideMode.Isometric ->
+                        "An isometric grid: assisted strokes run at 30°, 150° or straight up."
+                    com.yume.app.engine.GuideMode.Fisheye ->
+                        "Curvilinear perspective: drag the centre, and the right point to size it. Assisted strokes bend into arcs through opposite points" +
+                            if (state.fisheyePoints == 5) ", or run straight from the centre." else "."
+                    com.yume.app.engine.GuideMode.Ellipse ->
+                        "Drag the centre and the two axis handles. Assisted strokes draw ellipses of this shape around the centre, or spokes through it."
+                    com.yume.app.engine.GuideMode.Curve ->
+                        "A French curve through four points you can drag. Strokes that start on it follow it; others run alongside it."
+                }
+            )
+        }
+        PanelSection("Symmetry", Icons.Rounded.Flip) {
+            ToggleRow(Glyph.Grid, "Vertical mirror", state.symmetryX) {
+                session.setSymmetry(it, state.symmetryY)
+            }
+            ToggleRow(Glyph.Grid, "Horizontal mirror", state.symmetryY) {
+                session.setSymmetry(state.symmetryX, it)
+            }
+            if (state.symmetryX || state.symmetryY) {
+                ToggleRow(Glyph.Lock, "Lock mirror axes", state.symmetryLocked) {
+                    session.setSymmetryLocked(it)
+                }
+                PanelTip("Drag a dashed axis on the canvas to move it.")
+            }
+        }
+        PanelSection("Radial symmetry", Icons.Rounded.AutoAwesome) {
+            YumeSlider(
+                value = state.symmetryRadial.toFloat(),
+                onChange = { session.setRadialSymmetry(it.roundToInt().let { n -> if (n < 2) 0 else n }) },
+                label = "Segments",
+                valueLabel = if (state.symmetryRadial < 2) "Off" else state.symmetryRadial.toString(),
+                min = 0f,
+                max = 16f,
+                steps = 16
+            )
+            if (state.symmetryRadial >= 2) {
+                ToggleRow(Glyph.FlipH, "Mirror each segment", state.symmetryMirror) { session.setSymmetryMirror(it) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallButton("Centre on canvas") { session.centerSymmetry() }
+                }
+                PanelTip("Drag the centre point while this panel is open.")
+            }
+        }
+        PanelSection("Pattern", Icons.Rounded.Pattern) {
             SegmentedRow(
-                options = part.map { it.label },
-                selectedIndex = part.indexOf(state.guideMode),
-                onSelect = { session.setGuideMode(part[it]) }
+                options = listOf("Off", "Tile", "Brick", "Half drop"),
+                selectedIndex = state.patternMode,
+                onSelect = { session.setPatternMode(it) }
             )
-            if (row == 0) Spacer(Modifier.height(6.dp))
-        }
-        when (state.guideMode) {
-            com.yume.app.engine.GuideMode.Grid, com.yume.app.engine.GuideMode.Isometric -> {
-                Spacer(Modifier.height(10.dp))
-                YumeSlider(
-                    value = state.gridSize,
-                    onChange = { session.setGridSize(it) },
-                    label = "Grid size",
-                    valueLabel = "${state.gridSize.roundToInt()} px",
-                    min = 16f,
-                    max = 1024f
-                )
-            }
-            com.yume.app.engine.GuideMode.Perspective -> {
-                Spacer(Modifier.height(10.dp))
-                SectionLabel("Vanishing points")
-                Spacer(Modifier.height(6.dp))
-                SegmentedRow(
-                    options = listOf("1 point", "2 points", "3 points"),
-                    selectedIndex = state.vanishingPoints - 1,
-                    onSelect = { session.setVanishingPoints(it + 1) }
-                )
-            }
-            com.yume.app.engine.GuideMode.Fisheye -> {
-                Spacer(Modifier.height(10.dp))
-                SectionLabel("Vanishing points")
-                Spacer(Modifier.height(6.dp))
-                SegmentedRow(
-                    options = listOf("4 points", "5 points"),
-                    selectedIndex = state.fisheyePoints - 4,
-                    onSelect = { session.setFisheyePoints(it + 4) }
-                )
-            }
-            else -> Unit
-        }
-        if (state.guideMode != com.yume.app.engine.GuideMode.Off) {
-            Spacer(Modifier.height(6.dp))
-            ToggleRow(Glyph.Guides, "Assisted drawing", state.guideAssist) { session.setGuideAssist(it) }
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = when (state.guideMode) {
-                com.yume.app.engine.GuideMode.Off -> "Pick a guide to draw over the canvas."
-                com.yume.app.engine.GuideMode.Grid -> "With assisted drawing, strokes run along the grid."
-                com.yume.app.engine.GuideMode.Perspective ->
-                    "Drag the vanishing points while this panel is open. Assisted strokes head to the nearest point, or run vertically."
-                com.yume.app.engine.GuideMode.Ruler ->
-                    "Drag the ruler's ends while this panel is open. Strokes that start on the ruler follow it; others run parallel."
-                com.yume.app.engine.GuideMode.Isometric ->
-                    "An isometric grid: assisted strokes run at 30°, 150° or straight up."
-                com.yume.app.engine.GuideMode.Fisheye ->
-                    "Curvilinear perspective: drag the centre, and the right point to size it. Assisted strokes bend into arcs through opposite points" +
-                        if (state.fisheyePoints == 5) ", or run straight from the centre." else "."
-                com.yume.app.engine.GuideMode.Ellipse ->
-                    "Drag the centre and the two axis handles. Assisted strokes draw ellipses of this shape around the centre, or spokes through it."
-                com.yume.app.engine.GuideMode.Curve ->
-                    "A French curve through four points you can drag. Strokes that start on it follow it; others run alongside it."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
-        )
-        DividerLine()
-        SectionLabel("Symmetry")
-        Spacer(Modifier.height(2.dp))
-        ToggleRow(Glyph.Grid, "Vertical mirror", state.symmetryX) {
-            session.setSymmetry(it, state.symmetryY)
-        }
-        ToggleRow(Glyph.Grid, "Horizontal mirror", state.symmetryY) {
-            session.setSymmetry(state.symmetryX, it)
-        }
-        if (state.symmetryX || state.symmetryY) {
-            ToggleRow(Glyph.Lock, "Lock mirror axes", state.symmetryLocked) {
-                session.setSymmetryLocked(it)
-            }
-            Text(
-                text = "Drag a dashed axis on the canvas to move it.",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.textDim
+            PanelTip(
+                if (state.patternMode == 0) "Turn the canvas into one tile of a seamless pattern."
+                else "Strokes wrap across the edges and the canvas repeats around itself, so the tile joins without a seam. Export the canvas to use it as a pattern."
             )
         }
-        Spacer(Modifier.height(8.dp))
-        SectionLabel("Radial symmetry")
-        Spacer(Modifier.height(6.dp))
-        YumeSlider(
-            value = state.symmetryRadial.toFloat(),
-            onChange = { session.setRadialSymmetry(it.roundToInt().let { n -> if (n < 2) 0 else n }) },
-            label = "Segments",
-            valueLabel = if (state.symmetryRadial < 2) "Off" else state.symmetryRadial.toString(),
-            min = 0f,
-            max = 16f
-        )
-        if (state.symmetryRadial >= 2) {
-            ToggleRow(Glyph.FlipH, "Mirror each segment", state.symmetryMirror) { session.setSymmetryMirror(it) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallButton("Centre on canvas") { session.centerSymmetry() }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Drag the centre point while this panel is open.",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.textDim
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        SectionLabel("Pattern")
-        Spacer(Modifier.height(6.dp))
-        SegmentedRow(
-            options = listOf("Off", "Tile", "Brick", "Half drop"),
-            selectedIndex = state.patternMode,
-            onSelect = { session.setPatternMode(it) }
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = if (state.patternMode == 0) "Turn the canvas into one tile of a seamless pattern."
-            else "Strokes wrap across the edges and the canvas repeats around itself, so the tile joins without a seam. Export the canvas to use it as a pattern.",
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
-        )
     }
 }
 
@@ -2893,59 +2883,57 @@ fun GuidesPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Un
 fun ShapePanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
     PanelCard(Modifier.width(PANEL_WIDTH.dp)) {
         PanelHeader("Shape", onClose)
-        SegmentedRow(
-            options = com.yume.app.engine.ShapeKind.entries.map { it.label },
-            selectedIndex = state.shapeKind.ordinal,
-            onSelect = { session.setShapeKind(com.yume.app.engine.ShapeKind.entries[it]) }
-        )
         val kind = state.shapeKind
-        if (kind == com.yume.app.engine.ShapeKind.Polygon || kind == com.yume.app.engine.ShapeKind.Star) {
-            Spacer(Modifier.height(10.dp))
-            YumeSlider(
-                value = state.shapeSides.toFloat(),
-                onChange = { session.setShapeSides(it.roundToInt()) },
-                label = if (kind == com.yume.app.engine.ShapeKind.Star) "Points" else "Sides",
-                valueLabel = state.shapeSides.toString(),
-                min = 3f,
-                max = 12f
+        PanelSection("Shape", Icons.Rounded.Interests) {
+            SegmentedRow(
+                options = com.yume.app.engine.ShapeKind.entries.map { it.label },
+                selectedIndex = state.shapeKind.ordinal,
+                onSelect = { session.setShapeKind(com.yume.app.engine.ShapeKind.entries[it]) }
             )
+            if (kind == com.yume.app.engine.ShapeKind.Polygon || kind == com.yume.app.engine.ShapeKind.Star) {
+                YumeSlider(
+                    value = state.shapeSides.toFloat(),
+                    onChange = { session.setShapeSides(it.roundToInt()) },
+                    label = if (kind == com.yume.app.engine.ShapeKind.Star) "Points" else "Sides",
+                    valueLabel = state.shapeSides.toString(),
+                    min = 3f,
+                    max = 12f,
+                    steps = 9
+                )
+            }
+            if (kind == com.yume.app.engine.ShapeKind.Rectangle) {
+                YumeSlider(
+                    value = state.shapeRoundness,
+                    onChange = { session.setShapeRoundness(it) },
+                    label = "Rounded corners",
+                    valueLabel = "${(state.shapeRoundness * 100).roundToInt()}%",
+                    resetTo = 0f
+                )
+            }
+            if (kind != com.yume.app.engine.ShapeKind.Line) {
+                ToggleRow(Glyph.Shape, "Keep proportions even", state.shapePerfect) { session.setShapePerfect(it) }
+            }
         }
-        if (kind == com.yume.app.engine.ShapeKind.Rectangle) {
-            Spacer(Modifier.height(6.dp))
-            YumeSlider(
-                value = state.shapeRoundness,
-                onChange = { session.setShapeRoundness(it) },
-                label = "Rounded corners",
-                valueLabel = "${(state.shapeRoundness * 100).roundToInt()}%",
-                resetTo = 0f
-            )
-        }
-        if (kind != com.yume.app.engine.ShapeKind.Line) {
-            Spacer(Modifier.height(6.dp))
-            ToggleRow(Glyph.Shape, "Keep proportions even", state.shapePerfect) { session.setShapePerfect(it) }
-        }
-        Spacer(Modifier.height(8.dp))
         if (state.shapeEditing != null) {
-            Text(
-                text = "Editing: drag a corner to resize, the top dot to turn it, inside to move it. " +
-                    "Change the colour, kind or settings freely. Tap outside it to draw it and start another.",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.accent
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallButton("Apply") { session.applyEditShape() }
-                SmallButton("Cancel") { session.cancelEditShape() }
+            PanelSection("Editing", Icons.Rounded.Edit) {
+                Text(
+                    text = "Drag a corner to resize, the top dot to turn it, inside to move it. " +
+                        "Change the colour, kind or settings freely. Tap outside it to draw it and start another.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YumeColors.text
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallButton("Apply") { session.applyEditShape() }
+                    SmallButton("Cancel") { session.cancelEditShape() }
+                }
             }
         } else {
-            Text(
-                text = when (kind) {
+            PanelTip(
+                when (kind) {
                     com.yume.app.engine.ShapeKind.Polygon, com.yume.app.engine.ShapeKind.Star ->
                         "Press at the centre and drag out. The shape stays editable until you apply it or start another."
                     else -> "Drag across the canvas. The shape stays editable (corners, turn, position) until you apply it or start another."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.textDim
+                }
             )
         }
     }
@@ -2955,60 +2943,54 @@ fun ShapePanel(state: EditorUiState, session: DrawingSession, onClose: () -> Uni
 
 @Composable
 fun SelectionPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
-    PanelCard(Modifier.width(PANEL_WIDTH.dp)) {
+    PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         PanelHeader("Selection", onClose)
-        SectionLabel("Shape")
-        Spacer(Modifier.height(6.dp))
-        SegmentedRow(
-            options = SelectionShape.entries.map { it.label },
-            selectedIndex = state.selectionShape.ordinal,
-            onSelect = { session.chooseSelectionShape(SelectionShape.entries[it]) }
-        )
-        if (state.selectionShape == SelectionShape.Automatic) {
-            Spacer(Modifier.height(4.dp))
-            YumeSlider(
-                value = state.wandTolerance / TOLERANCE_MAX.toFloat(),
-                onChange = { session.chooseWandTolerance((it * TOLERANCE_MAX).roundToInt()) },
-                label = "Tolerance",
-                valueLabel = "${tolerancePercent(state.wandTolerance)}%",
-                min = 0.01f,
-                max = 1f
+        PanelSection("Shape", Icons.Rounded.CropFree) {
+            SegmentedRow(
+                options = SelectionShape.entries.map { it.label },
+                selectedIndex = state.selectionShape.ordinal,
+                onSelect = { session.chooseSelectionShape(SelectionShape.entries[it]) }
             )
-        }
-        Spacer(Modifier.height(12.dp))
-        SectionLabel("Combine")
-        Spacer(Modifier.height(6.dp))
-        SegmentedRow(
-            options = SelectionOp.entries.map { it.label },
-            selectedIndex = state.selectionOp.ordinal,
-            onSelect = { session.chooseSelectionOp(SelectionOp.entries[it]) }
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = if (state.hasSelection) {
-                "Painting is clipped to the selection. Drag inside it to move the outline."
-            } else {
-                "Drag on the canvas to select. “Auto” taps a colour region."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
-        )
-        DividerLine()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("Select all") { session.selectAll() }
-            SmallButton("Invert", enabled = state.hasSelection) { session.invertSelection() }
-            SmallButton("Clear", enabled = state.hasSelection) {
-                session.clearSelection()
-                session.chooseTool(Tool.Brush)
+            if (state.selectionShape == SelectionShape.Automatic) {
+                YumeSlider(
+                    value = state.wandTolerance / TOLERANCE_MAX.toFloat(),
+                    onChange = { session.chooseWandTolerance((it * TOLERANCE_MAX).roundToInt()) },
+                    label = "Tolerance",
+                    valueLabel = "${tolerancePercent(state.wandTolerance)}%",
+                    min = 0.01f,
+                    max = 1f
+                )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("Copy") { session.copy() }
-            SmallButton("Copy all") { session.copyMerged() }
-            SmallButton("Cut") { session.cut() }
-            SmallButton("Paste", enabled = state.canPaste) { session.pasteToPlace() }
+        PanelSection("Combine", Icons.Rounded.Layers) {
+            SegmentedRow(
+                options = SelectionOp.entries.map { it.label },
+                selectedIndex = state.selectionOp.ordinal,
+                onSelect = { session.chooseSelectionOp(SelectionOp.entries[it]) }
+            )
         }
+        PanelSection("Edit", Icons.Rounded.SelectAll) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Select all") { session.selectAll() }
+                SmallButton("Invert", enabled = state.hasSelection) { session.invertSelection() }
+                SmallButton("Clear", enabled = state.hasSelection) {
+                    session.clearSelection()
+                    session.chooseTool(Tool.Brush)
+                }
+            }
+        }
+        PanelSection("Clipboard", Icons.Rounded.ContentCut) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Copy") { session.copy() }
+                SmallButton("Copy all") { session.copyMerged() }
+                SmallButton("Cut") { session.cut() }
+                SmallButton("Paste", enabled = state.canPaste) { session.pasteToPlace() }
+            }
+        }
+        PanelTip(
+            if (state.hasSelection) "Painting is clipped to the selection. Drag inside it to move the outline."
+            else "Drag on the canvas to select. “Auto” taps a colour region."
+        )
     }
 }
 
@@ -3025,7 +3007,9 @@ fun ActionsPanel(
     onRemoveReference: (() -> Unit)? = null,
     onSave: () -> Unit,
     onCanvasCopy: (width: Int, height: Int, scale: Boolean, center: Boolean) -> Unit = { _, _, _, _ -> },
-    onSettings: () -> Unit = {}
+    onSettings: () -> Unit = {},
+    onTimeline: () -> Unit = {},
+    onScene3D: () -> Unit = {}
 ) {
     var sizeDialog by remember { mutableStateOf(false) }
     var sizeScale by remember { mutableStateOf(true) }
@@ -3047,89 +3031,93 @@ fun ActionsPanel(
             text = "${state.width} × ${state.height} px   ·   ${(state.zoom * 100).roundToInt()}%   ·   ${state.strokeCount} strokes   ·   " +
                 "${com.yume.app.engine.formatTimeSpent(session.engine.activeMs)} spent",
             style = MaterialTheme.typography.bodySmall,
-            color = YumeColors.textDim
+            color = YumeColors.textDim,
+            modifier = Modifier.padding(bottom = 4.dp)
         )
-        DividerLine()
-        SectionLabel("Background")
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ColorSwatch(0xFFFFFFFF.toInt(), state.backgroundColor == 0xFFFFFFFF.toInt(), {
-                session.setBackgroundColor(0xFFFFFFFF.toInt())
-            })
-            ColorSwatch(0xFF121214.toInt(), state.backgroundColor == 0xFF121214.toInt(), {
-                session.setBackgroundColor(0xFF121214.toInt())
-            })
-            ColorSwatch(0xFFF2E9DA.toInt(), state.backgroundColor == 0xFFF2E9DA.toInt(), {
-                session.setBackgroundColor(0xFFF2E9DA.toInt())
-            })
-            ColorSwatch(0x00000000, state.backgroundColor == 0x00000000, {
-                session.setBackgroundColor(0x00000000)
-            })
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton(if (state.backgroundColor == 0x00000000) "• Transparent" else "Transparent") {
-                session.setBackgroundColor(0x00000000)
+        PanelSection("Canvas", Icons.Rounded.Image) {
+            SectionLabel("Background")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ColorSwatch(0xFFFFFFFF.toInt(), state.backgroundColor == 0xFFFFFFFF.toInt(), {
+                    session.setBackgroundColor(0xFFFFFFFF.toInt())
+                }, size = 32.dp)
+                ColorSwatch(0xFF121214.toInt(), state.backgroundColor == 0xFF121214.toInt(), {
+                    session.setBackgroundColor(0xFF121214.toInt())
+                }, size = 32.dp)
+                ColorSwatch(0xFFF2E9DA.toInt(), state.backgroundColor == 0xFFF2E9DA.toInt(), {
+                    session.setBackgroundColor(0xFFF2E9DA.toInt())
+                }, size = 32.dp)
+                ColorSwatch(0x00000000, state.backgroundColor == 0x00000000, {
+                    session.setBackgroundColor(0x00000000)
+                }, size = 32.dp)
             }
-            SmallButton("Use brush colour") { session.setBackgroundColor(state.color or 0xFF000000.toInt()) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton(if (state.backgroundColor == 0x00000000) "• Transparent" else "Transparent") {
+                    session.setBackgroundColor(0x00000000)
+                }
+                SmallButton("Use brush colour") { session.setBackgroundColor(state.color or 0xFF000000.toInt()) }
+            }
+            if (state.backgroundColor == 0x00000000) {
+                PanelTip("No background: PNG exports keep the transparency.")
+            }
+            MenuRow(Glyph.Transform, "Resize image…") { sizeScale = true; sizeDialog = true }
+            MenuRow(Glyph.Select, "Canvas size (crop / extend)…") { sizeScale = false; sizeDialog = true }
+            MenuRow(Glyph.Droplet, "Fill layer with colour") { session.fillLayer(state.color) }
         }
-        if (state.backgroundColor == 0x00000000) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "No background: PNG exports keep the transparency.",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.textDim
-            )
+        PanelSection("Drawing", Icons.Rounded.Brush) {
+            MenuRow(
+                Glyph.Sparkle, "3D figures and shapes",
+                trailing = if (state.scene3d.objects.isEmpty()) null else "${state.scene3d.objects.size} in scene"
+            ) { onScene3D() }
+            ToggleRow(Glyph.Brush, "QuickShape hold", state.quickShape) {
+                session.setQuickShape(it)
+            }
+            ToggleRow(Glyph.Droplet, "Finger painting", state.fingerPaint) {
+                session.setFingerPainting(it)
+            }
+            ToggleRow(Glyph.Wand, "Eyedropper: current layer", state.eyedropperLayerOnly) {
+                session.chooseEyedropperSource(it)
+            }
+            val soloName = state.layers.firstOrNull { it.id == state.soloLayerId }?.name
+            MenuRow(
+                glyph = Glyph.Eye,
+                label = if (soloName != null) "Show all layers" else "Isolate layer",
+                trailing = soloName
+            ) { session.toggleSoloLayer() }
         }
-        DividerLine()
-        ToggleRow(Glyph.Brush, "QuickShape hold", state.quickShape) {
-            session.setQuickShape(it)
+        PanelSection("Project", Icons.Rounded.Save) {
+            MenuRow(
+                Glyph.History,
+                if (state.tracks.isEmpty()) "Animate (timeline)" else "Animation timeline",
+                trailing = if (state.tracks.isEmpty()) null else "${state.frameCount} frames"
+            ) { onTimeline() }
+            MenuRow(Glyph.Picture, "Import image as layer") { onImport() }
+            MenuRow(Glyph.Picture, if (onRemoveReference != null) "Replace reference image…" else "Reference image…") { onReference() }
+            if (onRemoveReference != null) MenuRow(Glyph.Close, "Remove reference image") { onRemoveReference() }
+            MenuRow(Glyph.Share, "Export…") { onExport() }
+            MenuRow(Glyph.Save, "Save now") { onSave() }
         }
-        ToggleRow(Glyph.Droplet, "Finger painting", state.fingerPaint) {
-            session.setFingerPainting(it)
+        PanelSection("View", Icons.Rounded.Visibility) {
+            MenuRow(Glyph.Fit, "Fit to screen") { session.fitToScreen() }
+            MenuRow(Glyph.ZoomIn, "Actual size (100%)") { session.zoomActualSize() }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Zoom in") { session.zoomBy(1.25f) }
+                SmallButton("Zoom out") { session.zoomBy(1f / 1.25f) }
+                SmallButton("Reset rotation") { session.resetRotation() }
+            }
+            ToggleRow(Glyph.FlipH, "Mirror view", session.viewMirrored) { session.toggleMirrorView() }
         }
-        ToggleRow(Glyph.Wand, "Eyedropper: current layer", state.eyedropperLayerOnly) {
-            session.chooseEyedropperSource(it)
+        PanelSection("App & pen", Icons.Rounded.Settings) {
+            MenuRow(Glyph.Sliders, "Settings…") { onSettings() }
+            MenuRow(Glyph.History, "Gestures & tips") { GuideHost.open = true }
+            PenGestureSettings()
         }
-        val soloName = state.layers.firstOrNull { it.id == state.soloLayerId }?.name
-        MenuRow(
-            glyph = Glyph.Eye,
-            label = if (soloName != null) "Show all layers" else "Isolate layer",
-            trailing = soloName
-        ) { session.toggleSoloLayer() }
-        DividerLine()
-        MenuRow(Glyph.Picture, "Import image as layer") { onImport() }
-        MenuRow(Glyph.Picture, if (onRemoveReference != null) "Replace reference image…" else "Reference image…") { onReference() }
-        if (onRemoveReference != null) MenuRow(Glyph.Close, "Remove reference image") { onRemoveReference() }
-        MenuRow(Glyph.Transform, "Resize image…") { sizeScale = true; sizeDialog = true }
-        MenuRow(Glyph.Select, "Canvas size (crop / extend)…") { sizeScale = false; sizeDialog = true }
-        MenuRow(Glyph.Droplet, "Fill layer with colour") { session.fillLayer(state.color) }
-        MenuRow(Glyph.Share, "Export…") { onExport() }
-        MenuRow(Glyph.Save, "Save now") { onSave() }
-        DividerLine()
-        MenuRow(Glyph.Fit, "Fit to screen") { session.fitToScreen() }
-        MenuRow(Glyph.ZoomIn, "Actual size (100%)") { session.zoomActualSize() }
-        ToggleRow(Glyph.FlipH, "Mirror view", session.viewMirrored) { session.toggleMirrorView() }
-        MenuRow(Glyph.Rotate, "Reset rotation") { session.resetRotation() }
-        MenuRow(Glyph.ZoomIn, "Zoom in") { session.zoomBy(1.25f) }
-        MenuRow(Glyph.ZoomOut, "Zoom out") { session.zoomBy(1f / 1.25f) }
-        DividerLine()
-        MenuRow(Glyph.Sliders, "Settings…") { onSettings() }
-        MenuRow(Glyph.History, "Gestures & tips") { GuideHost.open = true }
-        DividerLine()
-        PenGestureSettings()
         if (BuildConfig.DEBUG) {
-            DividerLine()
-            SectionLabel("Debug")
-            ToggleRow(Glyph.Grid, "Sparse tile layers", state.sparseLayers) {
-                session.setSparseLayers(it)
+            PanelSection("Debug", Icons.Rounded.Tune) {
+                ToggleRow(Glyph.Grid, "Sparse tile layers", state.sparseLayers) {
+                    session.setSparseLayers(it)
+                }
+                PanelTip("Applies to documents created or opened from now on.")
             }
-            Text(
-                text = "Applies to documents created or opened from now on.",
-                style = MaterialTheme.typography.bodySmall,
-                color = YumeColors.textDim,
-                modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
-            )
         }
     }
 }
@@ -3141,7 +3129,7 @@ internal fun formatDuration(seconds: Float): String {
 }
 
 /** The icon beside each adjustment's name. */
-private fun adjustIcon(k: AdjustmentKind): androidx.compose.ui.graphics.vector.ImageVector {
+internal fun adjustIcon(k: AdjustmentKind): androidx.compose.ui.graphics.vector.ImageVector {
     val i = androidx.compose.material.icons.Icons.Rounded
     return when (k) {
         AdjustmentKind.Hue -> i.ColorLens

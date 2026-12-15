@@ -108,7 +108,17 @@ private val PAD = 4.dp
 fun capsuleButtonFor(width: androidx.compose.ui.unit.Dp, count: Int): androidx.compose.ui.unit.Dp {
     if (count <= 0) return BUTTON
     val b = (width - PAD * 2 - GAP * (count - 1)) / count
-    return b.coerceIn(30.dp, BUTTON)
+    return b.coerceIn(CAPSULE_MIN_BUTTON, BUTTON)
+}
+
+/** The smallest a capsule button gets before tools move into More. */
+val CAPSULE_MIN_BUTTON = 30.dp
+
+/** How many buttons of a capsule fit into [width] at their smallest size. */
+fun capsuleCapacity(width: androidx.compose.ui.unit.Dp): Int {
+    val room = width - PAD * 2 + GAP
+    if (room <= 0.dp) return 0
+    return (room / (CAPSULE_MIN_BUTTON + GAP)).toInt()
 }
 
 /**
@@ -222,13 +232,20 @@ fun GlassToolCapsule(
  * place, or minimise it to a small pill. Position and state persist.
  */
 @Composable
-fun SideRail(state: EditorUiState, session: DrawingSession, topInset: Float = 0f) {
+fun SideRail(
+    state: EditorUiState,
+    session: DrawingSession,
+    topInset: Float = 0f,
+    /** Window px taken at the bottom (the animation timeline): the rail stays above it. */
+    bottomInset: Float = 0f
+) {
     // Shorter sliders on a phone, so the rail covers less of the canvas.
     // The sliders share what height the screen has (a phone in landscape is
     // short): the rest of the rail needs about 240 dp.
     val railScale = com.yume.app.data.AppSettings.uiScale * UI_SCALE_BASE
     val railH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / railScale
-    val railSliderH = ((railH - 330f) / 2f).coerceIn(56f, if (isCompact()) 104f else 150f).dp
+    val bottomDp = bottomInset / LocalDensity.current.density / railScale
+    val railSliderH = ((railH - 330f - bottomDp) / 2f).coerceIn(56f, if (isCompact()) 104f else 150f).dp
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("yume_ui", 0) }
     var locked by remember { mutableStateOf(prefs.getBoolean("rail_locked", false)) }
@@ -249,17 +266,23 @@ fun SideRail(state: EditorUiState, session: DrawingSession, topInset: Float = 0f
         val oy = remember { Animatable(Float.NaN) }
         // The rail never slides under the toolbar (two rows tall when narrow).
         val topState = androidx.compose.runtime.rememberUpdatedState(topInset)
+        val bottomState = androidx.compose.runtime.rememberUpdatedState(bottomInset)
         fun minY(): Float = margin + topState.value
         fun bounds(): Pair<Float, Float> {
             val maxX = (maxWState.value - railSize.width - margin).coerceAtLeast(margin)
-            val maxY = (maxHState.value - railSize.height - margin).coerceAtLeast(minY())
+            val maxY = (maxHState.value - railSize.height - margin - bottomState.value).coerceAtLeast(minY())
             return maxX to maxY
         }
         // Restore the saved side / height once the rail has been measured.
-        LaunchedEffect(railSize, maxW, maxH, topInset) {
+        // When the timeline opens or closes, the rail goes back to its saved
+        // place within the new room (not left where the timeline pushed it).
+        var lastInsets by remember { mutableStateOf(topInset to bottomInset) }
+        LaunchedEffect(railSize, maxW, maxH, topInset, bottomInset) {
             if (railSize == IntSize.Zero) return@LaunchedEffect
             val (maxX, maxY) = bounds()
-            if (oy.value.isNaN()) {
+            val insetsChanged = lastInsets != (topInset to bottomInset)
+            lastInsets = topInset to bottomInset
+            if (oy.value.isNaN() || insetsChanged) {
                 ox.snapTo(if (prefs.getBoolean("rail_right", false)) maxX else margin)
                 oy.snapTo(minY() + (maxY - minY()) * prefs.getFloat("rail_y", 0.5f))
             } else {

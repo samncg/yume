@@ -50,6 +50,8 @@ data class EditorUiState(
     val canPaste: Boolean = false,
     val transforming: Boolean = false,
     val transformMode: TransformMode = TransformMode.Free,
+    /** The 3D tilt of the content being transformed: tip, turn, spin (degrees) and depth (0..1). */
+    val transformTilt: FloatArray = floatArrayOf(0f, 0f, 0f, 0.6f),
     val symmetryX: Boolean = false,
     val symmetryY: Boolean = false,
     val symmetryXPos: Float = 0.5f,
@@ -60,6 +62,38 @@ data class EditorUiState(
     val guideAssist: Boolean = true,
     val gridSize: Float = 128f,
     val vanishingPoints: Int = 2,
+    /** Animation: frames (1 = a still picture), speed, the frame shown, and the folders' timelines (top first). */
+    val frameCount: Int = 1,
+    val fps: Int = 12,
+    val currentFrame: Int = 0,
+    val tracks: List<TimelineTrack> = emptyList(),
+    val onionSkin: Boolean = false,
+    val onionBefore: Int = 1,
+    val onionAfter: Int = 1,
+    val onionOpacity: Float = 0.35f,
+    /** The animation is playing (from its prepared frames). */
+    val playing: Boolean = false,
+    /** Onion skin colours (see ONION_COLOURS; its size = the cels' own colours) and whether every folder shows. */
+    val onionColors: Int = 0,
+    val onionAllFolders: Boolean = false,
+    /** Playback: 0 loop, 1 ping-pong, 2 once; the play range (-1: every frame). */
+    val playMode: Int = 0,
+    val rangeStart: Int = -1,
+    val rangeEnd: Int = -1,
+    /** Frames have been copied and can be pasted. */
+    val framesCopied: Int = 0,
+    /** The 3D scene, the object (and body part) selected in it, and whether touches pose (else move). */
+    val scene3d: Scene3D = Scene3D(),
+    val sceneSelected: Int = -1,
+    val sceneJoint: Int = -1,
+    val scenePoseMode: Boolean = false,
+    /** The 3D scene's own undo and redo (used while the 3D panel is open). */
+    val sceneCanUndo: Boolean = false,
+    val sceneCanRedo: Boolean = false,
+    /** The animation's sound file (in the document's folder), its name, and whether it is muted. */
+    val audioFile: String? = null,
+    val audioName: String? = null,
+    val audioMuted: Boolean = false,
     val fisheyePoints: Int = 4,
     /** Pattern mode: 0 off, 1 tile, 2 brick, 3 half drop. */
     val patternMode: Int = 0,
@@ -150,5 +184,30 @@ data class EditorUiState(
             0xFFB7B23A.toInt(), 0xFFE0A96D.toInt(), 0xFFB07A56.toInt(), 0xFF6B4B3A.toInt(),
             0xFF1B2A3A.toInt(), 0xFF243B2F.toInt(), 0xFF3B2A3A.toInt(), 0xFF121214.toInt()
         )
+    }
+}
+
+/**
+ * One animation folder on the timeline: its keys (from a frame on, which cel
+ * shows; 0 = blank), and its cels, numbered 1.. from the bottom.
+ */
+data class TimelineTrack(
+    val groupId: Long,
+    val name: String,
+    val keys: List<CelKey>,
+    val celNumbers: Map<Long, Int>,
+    val visible: Boolean,
+    val locked: Boolean,
+    /** The selected layer is one of its cels. */
+    val active: Boolean = false
+) {
+    /** The cel shown on [frame] (0 = none). */
+    fun celAt(frame: Int): Long {
+        var id = 0L
+        for (k in keys) {
+            if (k.frame > frame) break
+            id = k.celId
+        }
+        return id
     }
 }

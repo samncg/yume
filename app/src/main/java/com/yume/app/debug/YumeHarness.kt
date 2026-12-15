@@ -225,6 +225,14 @@ object YumeHarness {
                     out.append(scoreNpuBench(app))
                 } else if (only == "upbench") {
                     out.append(scoreUpBench(app))
+                } else if (only == "timelapse") {
+                    out.append(scoreTimelapse(app))
+                } else if (only == "anim") {
+                    out.append(scoreAnim(app))
+                } else if (only == "scene3d") {
+                    out.append(scoreScene3D(app))
+                } else if (only == "regress") {
+                    out.append(scoreRegressions())
                 } else if (only == "folders") {
                     out.append(scoreFolders(app))
                 } else if (only == "guides") {
@@ -310,6 +318,10 @@ object YumeHarness {
                 } else if (only == "solids") {
                     out.append(scoreSparseStore())
                     out.append(scoreSolidMemory())
+                } else if (only == "iconreplay") {
+                    out.append(IconPainting.replay(app))
+                } else if (only == "yumefile") {
+                    out.append(scoreYumeFile(app))
                 } else if (only == "shapes") {
                     out.append(scoreShapes())
                     out.append(scoreBackup(app))
@@ -3980,6 +3992,234 @@ object YumeHarness {
             cache?.close()
             runCatching { ps.deleteProject(project.id) }
             TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /**
+     * `.yume` round trip, dense and sparse: a project with painted layers, a
+     * painted mask, a group (blend, opacity), a clipping layer, symmetry, a
+     * selection and an undo history with steps on both stacks is saved as the
+     * editor saves it, exported as `.yume`, and opened again as a new project.
+     * Every packed file must come back byte for byte; the reopened layers
+     * (pixels and masks), their properties, the composite, the history (length,
+     * applied steps, and the picture after undoing all and redoing all) and
+     * the selection must equal those of the original project reopened.
+     */
+    private fun scoreYumeFile(app: YumeApp): String {
+        val out = StringBuilder()
+        for (sparse in listOf(false, true)) {
+            val label = if (sparse) "sparse" else "dense"
+            val oldS = TileStoreConfig.useSparseLayers
+            TileStoreConfig.useSparseLayers = sparse
+            val ps = app.projectStore
+            val w = 1024
+            val h = 768
+            val project = ps.createProject("harness-yume-$label", w, h, BG)
+            var restored: String? = null
+            try {
+                val engine = DrawingEngine(w, h)
+                engine.backgroundColor = BG
+                val session = DrawingSession("yf", "YF", engine, History())
+                identityView(session, w, h)
+                session.presets = presets
+                session.activePresetId = hard.id
+                session.assist = 0f
+                session.quickShapeEnabled = false
+                session.category = BrushCategory.Brush
+                session.setBrushSize(40f)
+                session.runCommands()
+                val a = engine.newLayer("Ink")
+                val b = engine.newLayer("Masked")
+                val c = engine.newLayer("Clipped")
+                val group = engine.newGroup("Group")
+                group.blend = LayerBlend.Multiply
+                group.opacity = 0.6f
+                b.groupId = group.id
+                c.groupId = group.id
+                c.clipping = true
+                a.blend = LayerBlend.Screen
+                a.opacity = 0.8f
+                engine.symmetryX = true
+                engine.symmetryXPos = 400f
+                engine.compositeAll()
+                engine.selectLayer(a.id)
+                session.color = 0xFF2050C0.toInt()
+                session.stroke(listOf(P(100f, 100f), P(500f, 300f), P(900f, 200f)))
+                session.runCommands()
+                engine.selectLayer(b.id)
+                session.color = 0xFFC03020.toInt()
+                session.stroke(listOf(P(150f, 600f), P(600f, 400f), P(950f, 650f)))
+                session.runCommands()
+                engine.addMask(b)
+                session.color = 0xFF000000.toInt()
+                session.stroke(listOf(P(300f, 350f), P(700f, 700f)))
+                session.runCommands()
+                b.editMask = false
+                engine.selectLayer(c.id)
+                session.color = 0xFF30A040.toInt()
+                session.stroke(listOf(P(200f, 500f), P(800f, 520f)))
+                session.runCommands()
+                session.stroke(listOf(P(250f, 300f), P(260f, 700f)))
+                session.runCommands()
+                // One step undone: the redo stack travels too.
+                session.undo()
+                session.runCommands()
+                val selection = Region(120, 80, 520, 360).apply { op(600, 400, 900, 700, Region.Op.UNION) }
+                engine.setSelection(selection)
+                engine.compositeAll()
+
+                // Save as the editor does, until every step is on disk.
+                val steps = session.history.totalCount
+                var hist: com.yume.app.engine.PersistedHistory? = null
+                var rounds = 0
+                do {
+                    val snap = session.snapshotNow()
+                    hist = session.historyForDiskNow(ps.savedHistoryIds(project.id))
+                    ps.saveProject(project.id, snap)
+                    ps.saveHistory(project.id, hist!!, ps.historyStamp(project.id))
+                    hist!!.entries.forEach { e -> e.tiles?.forEach { t -> t.before?.recycle(); t.after?.recycle() } }
+                    rounds++
+                } while (hist!!.entries.size < steps && rounds < 6)
+
+                // Export and open again, as the editor and the gallery do.
+                val file = File(cacheRoot, "harness-$label.yume")
+                val sel = engine.selection?.let { com.yume.app.ui.selectionJson(it) }
+                val extra = sel?.let { mapOf(com.yume.app.data.YumeFile.SELECTION to it.toByteArray()) } ?: emptyMap()
+                val exported = file.outputStream().use { ps.backupProject(project.id, it, extra) }
+                val header = runCatching {
+                    java.util.zip.ZipFile(file).use { z ->
+                        val e = z.getEntry(com.yume.app.data.YumeFile.HEADER)
+                        org.json.JSONObject(z.getInputStream(e).bufferedReader().readText())
+                    }
+                }.getOrNull()
+                restored = file.inputStream().use { ps.restoreProject(it, "") }
+                file.delete()
+                val back = restored?.let { ps.projectDir(it) }
+                val dir = ps.projectDir(project.id)
+
+                // Files: every packed file byte for byte (the manifest's name and
+                // time are the only fields allowed to differ).
+                var sameFiles = back != null
+                var fileCount = 0
+                if (back != null) {
+                    dir.walkTopDown().filter { it.isFile }.forEach { f ->
+                        val rel = f.relativeTo(dir).invariantSeparatorsPath
+                        if (rel.startsWith("journal/") || rel.startsWith("cache/") || rel.endsWith(".tmp")) return@forEach
+                        val g = File(back, rel)
+                        fileCount++
+                        val same = if (rel == "manifest.json") {
+                            fun norm(x: File) = runCatching {
+                                org.json.JSONObject(x.readText()).apply { remove("updatedAt") }.toString()
+                            }.getOrNull()
+                            g.exists() && norm(f) != null && norm(f) == norm(g)
+                        } else g.exists() && g.readBytes().contentEquals(f.readBytes())
+                        if (!same) {
+                            sameFiles = false
+                            out.append("  yumefile $label: differs $rel\n")
+                        }
+                    }
+                }
+
+                // Reopen both from disk, as the editor opens a project.
+                fun reopen(id: String): Triple<DrawingEngine, com.yume.app.data.LoadedProject, DrawingSession?> {
+                    val lp = ps.loadProject(id)!!
+                    val e = DrawingEngine(lp.width, lp.height)
+                    e.backgroundColor = lp.background
+                    e.symmetryX = lp.symmetryX
+                    e.symmetryY = lp.symmetryY
+                    if (lp.symmetryXPos > 0f) e.symmetryXPos = lp.symmetryXPos
+                    if (lp.symmetryYPos > 0f) e.symmetryYPos = lp.symmetryYPos
+                    e.loadExtras(lp.extras)
+                    for (d in lp.layers) {
+                        val ly = e.newLayer(name = d.name, bitmap = d.bitmap, backingFile = d.file)
+                        ly.opacity = d.opacity; ly.blend = d.blend; ly.visible = d.visible
+                        ly.alphaLock = d.alphaLock; ly.locked = d.locked; ly.clipping = d.clipping
+                        ly.adoptMask(d.mask, d.maskFile)
+                        ly.maskEnabled = d.maskEnabled
+                    }
+                    val gmap = HashMap<Long, Long>()
+                    for (g in lp.groups) {
+                        val ng = e.newGroup(g.name)
+                        ng.opacity = g.opacity; ng.blend = g.blend; ng.visible = g.visible
+                        ng.locked = g.locked; ng.expanded = g.expanded
+                        gmap[g.id] = ng.id
+                    }
+                    lp.layers.forEachIndexed { i, d ->
+                        val ly = e.layers[i]
+                        ly.groupId = gmap[d.groupId] ?: 0L
+                        if (ly.groupId != 0L) ly.opacity = 1f
+                    }
+                    e.compositeAll()
+                    val hist2 = ps.loadHistory(id, ps.historyStamp(id)) ?: return Triple(e, lp, null)
+                    val s2 = DrawingSession("yf-$id", "YF2", e, History())
+                    identityView(s2, lp.width, lp.height)
+                    val ids = HashMap<Long, Long>()
+                    lp.layers.forEachIndexed { i, d -> if (d.id != 0L) ids[d.id] = e.layers[i].id }
+                    s2.restoreHistory(hist2, gmap, ids)
+                    s2.runCommands()
+                    return Triple(e, lp, s2)
+                }
+                fun props(e: DrawingEngine) = e.layers.joinToString("|") {
+                    "${it.name},${it.opacity},${it.blend},${it.visible},${it.clipping},${it.hasMask},${it.maskEnabled}," +
+                        (e.groups.indexOfFirst { g -> g.id == it.groupId })
+                } + ";" + e.groups.joinToString("|") { "${it.name},${it.opacity},${it.blend},${it.visible}" } +
+                    ";sym=${e.symmetryX},${e.symmetryXPos},${e.symmetryY};extras=${e.extrasJson()}"
+                fun state(e: DrawingEngine): String { e.compositeAll(); return e.layers.joinToString(" ") { hashLayer(it) } + " C=" + compositeHash(e) }
+
+                val (eo, _, so) = reopen(project.id)
+                val r = restored?.let { reopen(it) }
+                val layersOrig = state(eo)
+                val layersBack = r?.let { state(it.first) }
+                val propsSame = r != null && props(eo) == props(r.first)
+                val histO = ps.loadHistory(project.id, ps.historyStamp(project.id))
+                val histR = restored?.let { ps.loadHistory(it, ps.historyStamp(it)) }
+                val histSame = histO != null && histR != null &&
+                    histO.entries.size == histR.entries.size && histO.appliedCount == histR.appliedCount &&
+                    histO.entries.map { it.label } == histR.entries.map { it.label }
+                fun walk(s: DrawingSession?, e: DrawingEngine): String {
+                    s ?: return "no history"
+                    var guard = 0
+                    while (s.history.canUndo && guard++ < 100) { s.undo(); s.runCommands() }
+                    val first = state(e)
+                    guard = 0
+                    while (s.history.canRedo && guard++ < 100) { s.redo(); s.runCommands() }
+                    return first + " / " + state(e)
+                }
+                val walkO = walk(so, eo)
+                val walkR = r?.let { walk(it.third, it.first) }
+                val selBack = restored?.let { File(ps.projectDir(it), com.yume.app.data.YumeFile.SELECTION) }
+                    ?.takeIf { it.exists() }?.let { com.yume.app.ui.selectionFromJson(it.readText()) }
+                fun rects(rg: Region?): List<Rect> {
+                    val list = ArrayList<Rect>()
+                    if (rg == null) return list
+                    val it = RegionIterator(rg)
+                    val rr = Rect()
+                    while (it.next(rr)) list.add(Rect(rr))
+                    return list
+                }
+                val selSame = selBack != null && rects(selBack) == rects(engine.selection)
+                val live = engine.layers.joinToString(" ") { hashLayer(it) }
+                val pass = exported && header?.optInt("version") == com.yume.app.data.YumeFile.VERSION && sameFiles &&
+                    layersOrig == layersBack && propsSame && histSame && histO!!.entries.size == steps &&
+                    walkO == walkR && walkR != "no history" && selSame
+                out.append(
+                    "yumefile $label: ${if (pass) "PASS" else "FAIL"} exported=$exported header=${header?.optString("format")}/v${header?.optInt("version")} " +
+                        "files=$fileCount same=$sameFiles layers=${layersOrig == layersBack} props=$propsSame " +
+                        "history=${histO?.entries?.size}/${histR?.entries?.size} of $steps (applied ${histO?.appliedCount}/${histR?.appliedCount}) " +
+                        "undoRedo=${walkO == walkR} selection=$selSame (${rects(engine.selection).size} rects) rounds=$rounds\n"
+                )
+                out.append("  yumefile $label: original $layersOrig\n  yumefile $label: restored $layersBack\n")
+                out.append("  yumefile $label: live engine ${if (live == layersOrig.substringBefore(" C=")) "= reopened" else "!= reopened ($live)"}\n")
+                session.history.clear()
+            } catch (t: Throwable) {
+                Log.e(TAG, "yumefile failed", t)
+                out.append("yumefile $label: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+            } finally {
+                runCatching { ps.deleteProject(project.id) }
+                restored?.let { runCatching { ps.deleteProject(it) } }
+                TileStoreConfig.useSparseLayers = oldS
+            }
         }
         return out.toString()
     }
@@ -8964,6 +9204,411 @@ object YumeHarness {
      * curve). Pattern mode wraps strokes across the tile's edges (tile and
      * brick). Guide and pattern settings survive a save.
      */
+    private fun scoreScene3D(app: YumeApp): String {
+        val out = StringBuilder()
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        try {
+            val R = com.yume.app.engine.Scene3DRenderer
+            val S = com.yume.app.engine.Scene3D
+            val cube = S.create(com.yume.app.engine.Shape3D.Cube).copy(color = 0xFFC0C0C0.toInt())
+            val base = com.yume.app.engine.Scene3D(objects = listOf(cube), grid = false, horizon = false, visible = true, lightTurn = 200f, targetY = 0.3f, distance = 3f)
+            val w = 400
+            val h = 300
+            val r = R.render(base, w, h)
+            fun at(x: Float, y: Float, z: Float): Int {
+                val q = R.project(base, x, y, z, w, h) ?: return -1
+                return q[1].toInt().coerceIn(0, h - 1) * w + q[0].toInt().coerceIn(0, w - 1)
+            }
+            val px = IntArray(w * h).also { r.bitmap.getPixels(it, 0, w, 0, 0, w, h) }
+            val mid = at(0f, 0.3f, 0f)
+            val drawn = mid >= 0 && (px[mid] ushr 24) == 255 && r.ids[mid] == (1 shl 8)
+            // Lit from above: the top face is brighter than the side towards the camera.
+            fun lum(i: Int) = ((px[i] shr 16) and 255) + ((px[i] shr 8) and 255) + (px[i] and 255)
+            val top = at(0.05f, 0.6f, 0.05f)
+            val front = at(0.0f, 0.3f, 0.3f)
+            val shaded = top >= 0 && front >= 0 && r.ids[top] != 0 && r.ids[front] != 0 && lum(top) > lum(front) + 30
+            // The light comes from behind: the shadow falls towards the camera, beside the cube.
+            val sh = at(0.2f, 0f, 0.52f)
+            val shadowOk = sh >= 0 && r.ids[sh] == 0 && (px[sh] ushr 24) in 60..120
+            val r2 = R.render(base.copy(shadows = false), w, h)
+            val noShadow = (r2.bitmap.getPixel(sh % w, sh / w) ushr 24) == 0
+            out.append("scene3d render: cube drawn ${pass(drawn)}, lit from above ${pass(shaded)} (${if (top >= 0) lum(top) else -1} > ${if (front >= 0) lum(front) else -1}), " +
+                "shadow ${pass(shadowOk)} (alpha ${if (sh >= 0) px[sh] ushr 24 else -1}), no shadow when off ${pass(noShadow)}\n")
+            // Ground hits and projection agree.
+            val q = R.project(base, 1.2f, 0f, -0.7f, w, h)
+            val g = if (q == null) null else R.groundAt(base, q[0] / w, q[1] / h, w, h)
+            val ground = g != null && kotlin.math.abs(g[0] - 1.2f) < 0.02f && kotlin.math.abs(g[1] + 0.7f) < 0.02f
+            // Poses move the hands where they should go.
+            fun handY(pose: String): Float {
+                val m = com.yume.app.engine.Body.jointMatrices(com.yume.app.engine.Poses.named(pose))
+                val o = FloatArray(3)
+                m[com.yume.app.engine.Joint.HandL.ordinal].point(0f, -0.08f, 0f, o)
+                return o[1]
+            }
+            val poses = handY("Stand") in 0.6f..1.0f && handY("T-pose") > 1.3f && handY("Jump") > 1.8f
+            // The scene survives a save, poses and all.
+            val sc = base.copy(objects = listOf(cube, S.create(com.yume.app.engine.Shape3D.Figure).copy(pose = com.yume.app.engine.Poses.named("Walk"), x = 1f, turn = 30f)))
+            val back = S.fromJson(org.json.JSONObject(sc.toJson().toString()))
+            val saved = back == sc
+            out.append("scene3d: ground hit ${pass(ground)}, poses ${pass(poses)} (stand ${handY("Stand")}, T ${handY("T-pose")}, jump ${handY("Jump")}), saved ${pass(saved)}\n")
+            // In a document: added, drawn over the canvas, placed on a layer, undone.
+            val dw = 600
+            val dh = 450
+            val e = DrawingEngine(dw, dh)
+            e.backgroundColor = BG
+            e.newLayer("BG")
+            val s = DrawingSession("s3d", "S", e, History())
+            identityView(s, dw, dh)
+            s.runCommands()
+            s.addSceneObject(com.yume.app.engine.Shape3D.Figure); s.runCommands()
+            val added = e.scene3d.objects.size == 1 && e.scene3d.visible
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val overlay = s.scene3dOverlay()
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
+            val layers0 = e.layers.size
+            s.placeSceneOnLayer(); s.runCommands(); s.runCommands()
+            val placed = e.layers.size == layers0 + 1 && e.layers.any { it.name == "3D render" }
+            var inked = 0
+            e.compositeAll()
+            for (yy in 0 until dh step 6) for (xx in 0 until dw step 6) if (e.compositePixel(xx, yy) != BG) inked++
+            s.undo(); s.runCommands()
+            val undone = e.layers.size == layers0
+            val e2 = DrawingEngine(dw, dh)
+            e2.loadExtras(e.extrasJson())
+            val kept = e2.scene3d == e.scene3d
+            out.append("scene3d doc: added ${pass(added)}, overlay ${pass(overlay != null)} (${ms} ms at ${overlay?.width}x${overlay?.height}), " +
+                "placed on a layer ${pass(placed && inked > 20)} ($inked), undo ${pass(undone)}, saved with the document ${pass(kept)}\n")
+            // Touches: drag an object, orbit on empty space, pose a body part.
+            s.setSceneEditing(true); s.runCommands()
+            s.addSceneObject(com.yume.app.engine.Shape3D.Cube); s.runCommands()
+            s.scene3dOverlay()
+            fun drag(x0: Float, y0: Float, x1: Float, y1: Float) {
+                s.pushInput(InputEvent.Down(0, x0, y0, 1f, 0f, false, false))
+                for (k in 1..6) {
+                    val t = k / 6f
+                    s.pushInput(InputEvent.Move(0, floatArrayOf(x0 + (x1 - x0) * t), floatArrayOf(y0 + (y1 - y0) * t), floatArrayOf(1f), 0f))
+                }
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands()
+                s.scene3dOverlay()
+            }
+            val c1 = e.scene3d.objects[1]
+            val cq = R.project(e.scene3d, c1.x, c1.sy / 2f, c1.z, dw, dh)
+            if (cq != null) drag(cq[0], cq[1], cq[0] + 60f, cq[1] + 20f)
+            val c2 = e.scene3d.objects[1]
+            val moved = cq != null && kotlin.math.hypot(c2.x - c1.x, c2.z - c1.z) > 0.1f && c2.y == c1.y
+            val yaw0 = e.scene3d.yaw
+            drag(15f, 15f, 115f, 15f)
+            val orbited = kotlin.math.abs(e.scene3d.yaw - yaw0) > 10f
+            // Pose: find the right forearm on a fresh render, then drag it upwards.
+            s.setScenePoseMode(true); s.runCommands()
+            s.selectSceneObject(0); s.runCommands()
+            val rr = R.render(e.scene3d, dw, dh)
+            val want = (1 shl 8) or (com.yume.app.engine.Joint.ElbowR.ordinal + 1)
+            var hit = -1
+            for (i in rr.ids.indices) if (rr.ids[i] == want) { hit = i; break }
+            val bend0 = e.scene3d.objects[0].pose!![com.yume.app.engine.Joint.ElbowR.ordinal * com.yume.app.engine.Joint.PER]
+            if (hit >= 0) drag((hit % dw).toFloat(), (hit / dw).toFloat(), (hit % dw).toFloat(), (hit / dw) - 80f)
+            val bend1 = e.scene3d.objects[0].pose!![com.yume.app.engine.Joint.ElbowR.ordinal * com.yume.app.engine.Joint.PER]
+            val posed = hit >= 0 && bend1 > bend0 + 20f
+            // A touch that turns into two fingers leaves the scene as it was.
+            val before = e.scene3d
+            s.pushInput(InputEvent.Down(0, 15f, 15f, 1f, 0f, false, false))
+            s.pushInput(InputEvent.Move(0, floatArrayOf(90f), floatArrayOf(15f), floatArrayOf(1f), 0f))
+            s.pushInput(InputEvent.CancelStroke)
+            s.runInput(); s.runCommands()
+            val cancelled = e.scene3d == before
+            out.append("scene3d touches: move ${pass(moved)}, orbit ${pass(orbited)}, pose ${pass(posed)} (${bend0} -> ${bend1}), two fingers put it back ${pass(cancelled)}\n")
+            // The handles: turn the cube by its ring, lift it by its arrow, delete it by its button.
+            s.setScenePoseMode(false); s.runCommands()
+            s.selectSceneObject(1); s.runCommands()
+            s.scene3dOverlay()
+            fun gz() = com.yume.app.engine.Scene3DRenderer.gizmo(e.scene3d, 1, -1, s.sceneOverlaySize().first, s.sceneOverlaySize().second)
+            val f = dw.toFloat() / s.sceneOverlaySize().first
+            val g1 = gz()
+            var turnedOk = false
+            var liftedOk = false
+            var deletedOk = false
+            if (g1 != null) {
+                val ring = g1.rings[0]
+                val turn0 = e.scene3d.objects[1].turn
+                s.pushInput(InputEvent.Down(0, ring[0] * f, ring[1] * f, 1f, 0f, false, false))
+                for (k in 1..8) s.pushInput(InputEvent.Move(0, floatArrayOf(ring[k * 2] * f), floatArrayOf(ring[k * 2 + 1] * f), floatArrayOf(1f), 0f))
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands(); s.scene3dOverlay()
+                val dTurn = kotlin.math.abs(e.scene3d.objects[1].turn - turn0)
+                turnedOk = dTurn in 30f..60f
+                out.append("scene3d ring: turned ${dTurn.toInt()} degrees for an eighth of the ring\n")
+                val g2 = gz()!!
+                val l = g2.lift!!
+                val y0 = e.scene3d.objects[1].y
+                s.pushInput(InputEvent.Down(0, l[2] * f, l[3] * f, 1f, 0f, false, false))
+                for (k in 1..4) s.pushInput(InputEvent.Move(0, floatArrayOf(l[2] * f), floatArrayOf(l[3] * f - 12f * k), floatArrayOf(1f), 0f))
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands(); s.scene3dOverlay()
+                liftedOk = e.scene3d.objects[1].y > y0 + 0.05f
+                val g3 = gz()!!
+                val t = g3.trash!!
+                val count = e.scene3d.objects.size
+                s.pushInput(InputEvent.Down(0, t[0] * f, t[1] * f, 1f, 0f, false, false))
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands()
+                deletedOk = e.scene3d.objects.size == count - 1
+            }
+            // Its own undo: the delete, the lift and the turn come back one by one; the view is left alone.
+            val yawNow = e.scene3d.yaw
+            s.undo(); s.runCommands()
+            val undoDelete = e.scene3d.objects.size == 2
+            s.undo(); s.runCommands()
+            val undoLift = e.scene3d.objects.getOrNull(1)?.y == 0f
+            s.redo(); s.runCommands()
+            val redoLift = (e.scene3d.objects.getOrNull(1)?.y ?: 0f) > 0.05f
+            val viewKept = e.scene3d.yaw == yawNow
+            // A slider dragged is one step.
+            s.publishIfNeeded()
+            for (k in 1..5) { s.updateSceneObject(1) { it.copy(sx = 0.6f + k * 0.05f) } }
+            s.runCommands()
+            s.undo(); s.runCommands()
+            val oneStep = kotlin.math.abs(e.scene3d.objects[1].sx - 0.6f) < 1e-4f
+            // Orbiting is not a step.
+            s.publishIfNeeded()
+            val before3 = s.uiState.value.sceneCanRedo
+            s.pushInput(InputEvent.Down(0, 10f, 10f, 1f, 0f, false, false))
+            s.pushInput(InputEvent.Move(0, floatArrayOf(90f), floatArrayOf(10f), floatArrayOf(1f), 0f))
+            s.pushInput(InputEvent.Up(0))
+            s.runInput(); s.runCommands(); s.publishIfNeeded()
+            val orbitFree = s.uiState.value.sceneCanRedo == before3
+            out.append("scene3d handles: ring turns ${pass(turnedOk)}, arrow lifts ${pass(liftedOk)}, delete button ${pass(deletedOk)}; " +
+                "3D undo: delete ${pass(undoDelete)}, lift ${pass(undoLift)}, redo ${pass(redoLift)}, view kept ${pass(viewKept)}, " +
+                "a slider drag is one step ${pass(oneStep)}, orbiting is not a step ${pass(orbitFree)}\n")
+            // Painting keeps its own undo: a stroke, then 3D changes, then undo with the panel open and closed.
+            s.setSceneEditing(false); s.runCommands()
+            s.chooseTool(Tool.Brush); s.runCommands()
+            s.presets = com.yume.app.engine.BrushLibrary.defaults
+            val pen3 = s.presets.first { it.id == "technical-pen" }
+            pick(s, pen3, pen3.category)
+            s.setBrushSize(14f); s.runCommands()
+            s.pushInput(InputEvent.Down(0, 300f, 400f, 1f, 0f, false, false))
+            s.pushInput(InputEvent.Move(0, floatArrayOf(340f), floatArrayOf(400f), floatArrayOf(1f), 0f))
+            s.pushInput(InputEvent.Up(0))
+            s.runInput(); s.runCommands()
+            fun stroke(): Boolean { e.compositeAll(); return ((e.compositePixel(320, 400) shr 16) and 255) < 128 }
+            val painted = stroke()
+            s.setSceneEditing(true); s.runCommands()
+            s.addSceneObject(com.yume.app.engine.Shape3D.Cone); s.runCommands()
+            val n3 = e.scene3d.objects.size
+            s.undo(); s.runCommands()
+            val sceneUndone = e.scene3d.objects.size == n3 - 1 && stroke()
+            s.setSceneEditing(false); s.runCommands()
+            s.undo(); s.runCommands()
+            val paintUndone = !stroke() && e.scene3d.objects.size == n3 - 1
+            out.append("scene3d undo stays apart: stroke kept while the 3D panel undoes ${pass(painted && sceneUndone)}, " +
+                "painting undo after closing it ${pass(paintUndone)}\n")
+            // The figure, for a look: standing and walking.
+            run {
+                val look = com.yume.app.engine.Scene3D(
+                    objects = listOf(
+                        S.create(com.yume.app.engine.Shape3D.Figure, -0.5f, 0f).copy(turn = 0f),
+                        S.create(com.yume.app.engine.Shape3D.Figure, 0.5f, 0f).copy(turn = -30f, pose = com.yume.app.engine.Poses.named("Walk"))
+                    ),
+                    yaw = 15f, pitch = 5f, distance = 3.4f, targetY = 0.9f, visible = true
+                )
+                val pic = R.render(look, 900, 900)
+                val file = java.io.File(app.filesDir, "figure.png")
+                file.outputStream().use { pic.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            // Speed of a full-size overlay with a figure and shapes.
+            val big = e.scene3d.copy(objects = e.scene3d.objects + S.create(com.yume.app.engine.Shape3D.Sphere, 1f, 1f) + S.create(com.yume.app.engine.Shape3D.Cylinder, -1f, 1f), grid = true, horizon = true)
+            val t1 = android.os.SystemClock.elapsedRealtime()
+            R.render(big, 1400, 1050)
+            val bigMs = android.os.SystemClock.elapsedRealtime() - t1
+            val t2 = android.os.SystemClock.elapsedRealtime()
+            R.render(big, 640, 480)
+            val smallMs = android.os.SystemClock.elapsedRealtime() - t2
+            out.append("scene3d speed: 1400 px ${bigMs} ms, 640 px (while dragging) ${smallMs} ms\n")
+            out.append(scoreTilt3D())
+        } catch (t: Throwable) {
+            out.append("scene3d: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
+            Log.e(TAG, "scene3d", t)
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /** Bugs reported on the tablet, kept fixed: layers deleted under the timeline, the transform tool. */
+    private fun scoreRegressions(): String {
+        val out = StringBuilder()
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        try {
+            val w = 300
+            val h = 200
+            val e = DrawingEngine(w, h)
+            e.backgroundColor = BG
+            val bg = e.newLayer("BG")
+            val s = DrawingSession("reg", "R", e, History())
+            identityView(s, w, h)
+            s.presets = com.yume.app.engine.BrushLibrary.defaults
+            s.assist = 0f
+            s.quickShapeEnabled = false
+            val pen = s.presets.first { it.id == "technical-pen" }
+            pick(s, pen, pen.category)
+            s.setBrushSize(12f)
+            s.runCommands()
+            val messages = ArrayList<String>()
+            s.onMessage = { messages.add(it) }
+            fun dot(x: Float, y: Float) {
+                s.pushInput(InputEvent.Down(0, x, y, 1f, 0f, false, false))
+                s.pushInput(InputEvent.Move(0, floatArrayOf(x + 4f), floatArrayOf(y), floatArrayOf(1f), 0f))
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands()
+            }
+            fun inked(x: Int, y: Int): Boolean { e.compositeAll(); return ((e.compositePixel(x, y) shr 16) and 255) < 128 }
+            // A folder with a cel on frame 1 and on frame 3.
+            s.newAnimationFolder(); s.runCommands()
+            val g = e.groups.first { it.animated }
+            dot(50f, 50f)
+            s.setFrame(2); s.runCommands()
+            dot(150f, 150f)
+            val c2 = g.keys.first { it.frame == 2 }.celId
+            // The cel on frame 3 deleted from the layers panel.
+            s.selectLayer(c2); s.runCommands()
+            s.deleteLayer(); s.runCommands()
+            val noDangling = g.keys.none { it.celId == c2 } && e.layerById(c2) == null
+            s.publishIfNeeded()
+            val tracksOk = s.uiState.value.tracks.firstOrNull()?.keys?.none { it.celId == c2 } == true
+            // Drawing there again starts a new cel that shows.
+            s.setFrame(2); s.runCommands()
+            s.focusTrack(g.id, 2); s.runCommands()
+            dot(150f, 100f)
+            val redrawn = inked(152, 100) && g.keys.any { it.frame == 2 && it.celId != 0L && it.celId != c2 }
+            out.append("regress cel deleted: no key left pointing at it ${pass(noDangling && tracksOk)}, drawing there again shows ${pass(redrawn)}\n")
+            // A cel dragged out of its folder is shown on every frame and takes paint.
+            val c1 = g.keys.first { it.frame == 0 }.celId
+            s.setFrame(2); s.runCommands()
+            s.moveLayerTo(c1, e.layers.size, 0L); s.runCommands()
+            val moved = e.layerById(c1)
+            val outShown = moved != null && moved.groupId == 0L && !moved.offFrame && inked(52, 50) && g.keys.none { it.celId == c1 }
+            out.append("regress cel moved out of its folder: shown on every frame ${pass(outShown)}\n")
+            // The whole folder deleted, then drawing on what is left.
+            s.selectGroup(g.id); s.runCommands()
+            s.deleteLayer(); s.runCommands()
+            s.selectLayer(bg.id); s.runCommands()
+            dot(220f, 60f)
+            s.publishIfNeeded()
+            val afterGroup = e.groups.none { it.animated } && s.uiState.value.tracks.isEmpty() && inked(222, 60) && e.layers.none { it.offFrame }
+            s.undo(); s.runCommands(); s.undo(); s.runCommands()
+            s.publishIfNeeded()
+            val back = e.groups.any { it.animated } && s.uiState.value.tracks.size == 1
+            out.append("regress folder deleted: drawing afterwards ${pass(afterGroup)}, undo brings it back ${pass(back)}\n")
+            // The transform tool: again after applying, and a reason when it can't.
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val first = s.uiState.value.transforming
+            s.commitTransform(); s.runCommands(); s.publishIfNeeded()
+            val ended = !s.uiState.value.transforming
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val again = s.uiState.value.transforming
+            s.cancelTransform(); s.runCommands()
+            // A touch on the canvas starts it too.
+            s.pushInput(InputEvent.Down(0, 100f, 100f, 1f, 0f, false, false))
+            s.pushInput(InputEvent.Up(0))
+            s.runInput(); s.runCommands(); s.publishIfNeeded()
+            val touched = s.uiState.value.transforming
+            s.cancelTransform(); s.runCommands()
+            e.activeLayer!!.visible = false
+            messages.clear()
+            s.chooseTool(Tool.Brush); s.runCommands()
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val explained = !s.uiState.value.transforming && messages.any { it.contains("hidden") }
+            e.activeLayer!!.visible = true
+            // A transform left in 3D mode: the next one starts flat.
+            s.chooseTool(Tool.Transform); s.runCommands()
+            s.chooseTransformMode(com.yume.app.engine.TransformMode.Tilt3D); s.runCommands()
+            s.commitTransform(); s.runCommands()
+            s.chooseTool(Tool.Transform); s.runCommands(); s.publishIfNeeded()
+            val flat = s.uiState.value.transformMode == com.yume.app.engine.TransformMode.Free
+            s.cancelTransform(); s.runCommands()
+            out.append("regress transform: starts ${pass(first)}, ends ${pass(ended)}, starts again from its button ${pass(again)}, " +
+                "and from a touch ${pass(touched)}, says why when it can't ${pass(explained)}, a new one starts in Free ${pass(flat)}\n")
+        } catch (t: Throwable) {
+            out.append("regress: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
+            Log.e(TAG, "regress", t)
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /** Transform, 3D mode: a red block turned in perspective, committed, undone. */
+    private fun scoreTilt3D(): String {
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val w = 400
+        val h = 300
+        val e = DrawingEngine(w, h)
+        e.backgroundColor = BG
+        e.newLayer("BG")
+        val layer = e.newLayer("Block")
+        layer.tiles.fillRect(android.graphics.Rect(100, 75, 300, 225), 0xFFE02020.toInt())
+        layer.touch()
+        e.markDirtyAll()
+        val s = DrawingSession("tilt", "T", e, History())
+        identityView(s, w, h)
+        s.chooseTool(Tool.Brush); s.runCommands()
+        s.chooseTool(Tool.Transform); s.runCommands()
+        s.chooseTransformMode(com.yume.app.engine.TransformMode.Tilt3D); s.runCommands()
+        fun outline(): FloatArray = s.transformOutlines()?.firstOrNull() ?: FloatArray(0)
+        val flat = outline()
+        // No tilt: the box is where it was.
+        val still = flat.size >= 8 && kotlin.math.abs(flat[0] - 100f) < 1.5f && kotlin.math.abs(flat[1] - 75f) < 1.5f && kotlin.math.abs(flat[4] - 300f) < 1.5f
+        s.setTransform3D(0f, 40f, 0f, 0.8f); s.runCommands()
+        val c = outline()
+        // Turned: narrower, and one side nearer (taller) than the other.
+        val leftH = kotlin.math.abs(c[7] - c[1])
+        val rightH = kotlin.math.abs(c[5] - c[3])
+        val width = (c[2] + c[4]) / 2f - (c[0] + c[6]) / 2f
+        val perspective = width < 190f && width > 100f && kotlin.math.abs(leftH - rightH) > 10f
+        // A pinch while tilted scales underneath the tilt (the angles stay).
+        s.pushInput(InputEvent.Gesture(200f, 150f, 0.8f, 0f, 0f, 0f, true))
+        s.pushInput(InputEvent.Gesture(200f, 150f, 0.8f, 0f, 0f, 0f, false))
+        s.runInput(); s.runCommands()
+        s.publishIfNeeded()
+        val kept = s.uiState.value.transformTilt[1] == 40f
+        s.commitTransform(); s.runCommands()
+        e.compositeAll()
+        fun red(x: Int, y: Int) = ((e.compositePixel(x, y) shr 16) and 255) > 180 && ((e.compositePixel(x, y) shr 8) and 255) < 80
+        val committed = red(200, 150) && !red(104, 150)
+        s.undo(); s.runCommands()
+        e.compositeAll()
+        val undone = red(104, 150) && red(296, 150)
+        // A drag in 3D mode turns it; two fingers put it back.
+        s.chooseTool(Tool.Brush); s.runCommands()
+        s.chooseTool(Tool.Transform); s.runCommands()
+        s.chooseTransformMode(com.yume.app.engine.TransformMode.Tilt3D); s.runCommands()
+        s.pushInput(InputEvent.Down(0, 200f, 150f, 1f, 0f, false, false))
+        s.pushInput(InputEvent.Move(0, floatArrayOf(260f), floatArrayOf(150f), floatArrayOf(1f), 0f))
+        s.runInput(); s.runCommands(); s.publishIfNeeded()
+        val dragged = s.uiState.value.transformTilt[1] > 10f
+        s.pushInput(InputEvent.CancelStroke)
+        s.runInput(); s.runCommands(); s.publishIfNeeded()
+        val cancelled = s.uiState.value.transformTilt[1] == 0f
+        // A warped picture is not tilted.
+        s.chooseTransformMode(com.yume.app.engine.TransformMode.Warp); s.runCommands()
+        s.pushInput(InputEvent.Down(0, 100f, 75f, 1f, 0f, false, false))
+        s.pushInput(InputEvent.Move(0, floatArrayOf(120f), floatArrayOf(90f), floatArrayOf(1f), 0f))
+        s.pushInput(InputEvent.Up(0))
+        s.runInput(); s.runCommands()
+        s.chooseTransformMode(com.yume.app.engine.TransformMode.Tilt3D); s.runCommands(); s.publishIfNeeded()
+        val refused = s.uiState.value.transformMode == com.yume.app.engine.TransformMode.Warp
+        s.cancelTransform(); s.runCommands()
+        return "tilt3d: flat at first ${pass(still)}, turned in perspective ${pass(perspective)} (width ${width.toInt()}, sides ${leftH.toInt()} / ${rightH.toInt()}), " +
+            "pinch keeps the angles ${pass(kept)}, committed ${pass(committed)}, undo ${pass(undone)}, drag turns ${pass(dragged)}, " +
+            "two fingers put it back ${pass(cancelled)}, warped stays warped ${pass(refused)}\n"
+    }
+
     private fun scoreGuides(): String {
         val out = StringBuilder()
         fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
@@ -9127,6 +9772,42 @@ object YumeHarness {
                 out.append("shapes editable: placed not drawn ${pass(placed)}, corner resize ${pass(resized)}, move ${pass(moved)}, " +
                     "apply draws once ${pass(drawn)}, undo ${pass(undone)}, rotate ${pass(turned)}, undo while editing ${pass(dropped)}, " +
                     "tool change applies ${pass(appliedOnSwitch)}\n")
+            }
+            // Corner drags resize only: grabbed a little off the corner, the
+            // corner keeps that offset and the opposite corner stays put
+            // (also with even proportions). The brush size slider still
+            // changes the stroke while the shape is being edited.
+            run {
+                val (s, e) = doc()
+                s.chooseTool(Tool.Shape)
+                s.setShapeKind(com.yume.app.engine.ShapeKind.Rectangle)
+                s.runCommands()
+                fun shapeDrag(x0: Float, y0: Float, x1: Float, y1: Float) {
+                    s.pushInput(InputEvent.Down(0, x0, y0, 1f, 0f, false, false))
+                    for (i in 1..8) s.pushInput(InputEvent.Move(0, floatArrayOf(x0 + (x1 - x0) * i / 8f), floatArrayOf(y0 + (y1 - y0) * i / 8f), floatArrayOf(1f), 0f))
+                    s.pushInput(InputEvent.Up(0))
+                    s.runInput(); s.runCommands()
+                }
+                fun near(a: Float, b: Float) = kotlin.math.abs(a - b) < 1f
+                shapeDrag(100f, 100f, 300f, 200f)
+                // Grab 5, 6 px off the bottom-right corner; move by (100, 100).
+                shapeDrag(305f, 206f, 405f, 306f)
+                val es = s.editShapeForTest()
+                val offsetKept = es != null && near(es.cx, 250f) && near(es.cy, 200f) && near(es.hw, 150f) && near(es.hh, 100f)
+                // Even proportions: the top-left corner still stays at (100, 100).
+                s.setShapePerfect(true); s.runCommands()
+                shapeDrag(400f, 300f, 500f, 340f)
+                val ep = s.editShapeForTest()
+                val evenPinned = ep != null && near(ep.cx - ep.hw, 100f) && near(ep.cy - ep.hh, 100f) && near(ep.hw, ep.hh)
+                s.setShapePerfect(false); s.runCommands()
+                // Bigger brush while editing: the drawn edge is thicker.
+                s.setBrushSize(30f); s.runCommands(); s.tickFrame()
+                s.applyEditShape(); s.runCommands()
+                val p = painted(e)
+                val leftEdge = p.count { (x, y) -> y == 300 && x in 60..140 }
+                val thick = leftEdge >= 24
+                out.append("shapes corners: offset kept, opposite corner fixed ${pass(offsetKept)}, even proportions keep it fixed ${pass(evenPinned)}, " +
+                    "size slider while editing ${pass(thick)} (edge $leftEdge px)\n")
             }
             // Settings survive a save (the extras JSON).
             run {
@@ -9430,6 +10111,471 @@ object YumeHarness {
                     opts.close()
                 }
             }
+        }
+        return out.toString()
+    }
+
+    /**
+     * The timelapse video: every recorded frame in order (alternating
+     * colours), then the finished picture held for two seconds; a canvas
+     * resized part way (different frame sizes) is letterboxed, not stretched.
+     */
+    private fun scoreTimelapse(app: YumeApp): String {
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val dir = java.io.File(app.cacheDir, "tl-test").apply { deleteRecursively(); mkdirs() }
+        val outFile = java.io.File(app.cacheDir, "tl-test.mp4")
+        val colors = intArrayOf(0xFFE02020.toInt(), 0xFF2040E0.toInt())
+        return try {
+            val n = 20
+            for (i in 0 until n) {
+                // The last two frames are wider (the canvas was resized).
+                val w = if (i >= n - 2) 640 else 480
+                val b = Bitmap.createBitmap(w, 480, Bitmap.Config.ARGB_8888)
+                b.eraseColor(colors[i % 2])
+                java.io.File(dir, String.format(java.util.Locale.ROOT, "f%07d.jpg", i)).outputStream().use {
+                    b.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                }
+                b.recycle()
+            }
+            val t0 = android.os.SystemClock.uptimeMillis()
+            val ok = com.yume.app.data.Exporter.encodeTimelapse(dir, outFile)
+            val ms = android.os.SystemClock.uptimeMillis() - t0
+            val r = android.media.MediaMetadataRetriever()
+            var count = -1
+            var order = true
+            var letterbox = true
+            var hold = true
+            try {
+                r.setDataSource(outFile.absolutePath)
+                count = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull() ?: -1
+                fun near(p: Int, c: Int) = kotlin.math.abs(((p shr 16) and 255) - ((c shr 16) and 255)) < 50 &&
+                    kotlin.math.abs((p and 255) - (c and 255)) < 50
+                for (i in 0 until minOf(count, n - 2)) {
+                    val f = r.getFrameAtIndex(i) ?: continue
+                    if (!near(f.getPixel(f.width / 2, f.height / 2), colors[i % 2])) order = false
+                    f.recycle()
+                }
+                // A narrower frame than the video: bars at the sides, not stretched.
+                r.getFrameAtIndex(0)?.let { f ->
+                    val edge = f.getPixel(4, f.height / 2)
+                    if (((edge shr 16) and 255) > 60 || (edge and 255) > 60) letterbox = false
+                    f.recycle()
+                }
+                if (count > n) r.getFrameAtIndex(count - 1)?.let { f ->
+                    if (!near(f.getPixel(f.width / 2, f.height / 2), colors[(n - 1) % 2])) hold = false
+                    f.recycle()
+                }
+            } finally { r.release() }
+            val all = ok && count == n + 60
+            "timelapse: encoded ${pass(ok)} in $ms ms, every frame kept ${pass(all)} ($count of ${n + 60}), " +
+                "in order ${pass(order)}, narrower frames letterboxed ${pass(letterbox)}, final picture held ${pass(hold)}\n"
+        } catch (t: Throwable) {
+            "timelapse: FAIL (${t.javaClass.simpleName}: ${t.message})\n"
+        } finally {
+            dir.deleteRecursively()
+            outFile.delete()
+        }
+    }
+
+    /**
+     * Animation folders: cels on frames (holding until the next key), a stroke
+     * on a blank frame starting a cel, blank frames, duplicating, inserting
+     * and deleting frames, undo, and the timeline surviving a save.
+     */
+    private fun scoreAnim(app: YumeApp): String {
+        val out = StringBuilder()
+        fun pass(ok: Boolean) = if (ok) "PASS" else "FAIL"
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        val made = ArrayList<String>()
+        try {
+            val w = 300
+            val h = 200
+            val e = DrawingEngine(w, h)
+            e.backgroundColor = BG
+            e.newLayer("BG")
+            val s = DrawingSession("anim", "A", e, History())
+            identityView(s, w, h)
+            s.presets = com.yume.app.engine.BrushLibrary.defaults
+            s.assist = 0f
+            s.quickShapeEnabled = false
+            val pen = s.presets.first { it.id == "technical-pen" }
+            pick(s, pen, pen.category)
+            s.setBrushSize(12f)
+            s.runCommands()
+            fun dot(x: Float, y: Float) {
+                s.pushInput(InputEvent.Down(0, x, y, 1f, 0f, false, false))
+                s.pushInput(InputEvent.Move(0, floatArrayOf(x + 4f), floatArrayOf(y), floatArrayOf(1f), 0f))
+                s.pushInput(InputEvent.Up(0))
+                s.runInput(); s.runCommands()
+            }
+            fun inked(x: Int, y: Int): Boolean {
+                e.compositeAll()
+                val p = e.compositePixel(x, y)
+                return ((p shr 16) and 255) < 128
+            }
+            // What frame [f] shows at the two spots.
+            fun frame(f: Int): String {
+                s.setFrame(f); s.runCommands()
+                return "${if (inked(52, 50)) "A" else "-"}${if (inked(152, 150)) "B" else "-"}"
+            }
+            s.newAnimationFolder(); s.runCommands()
+            val g = e.groups.first { it.animated }
+            val made1 = e.frameCount == com.yume.app.engine.DEFAULT_FRAMES && g.keys.size == 2 && g.keys[1].celId == 0L && e.activeLayer?.groupId == g.id &&
+                s.uiState.value.let { s.publishIfNeeded(); s.uiState.value.tracks.size == 1 }
+            dot(50f, 50f)
+            s.setFrame(3); s.runCommands()
+            dot(150f, 150f)
+            // On ones: (0 A) (1 blank) (3 B) (4 blank).
+            val autoCel = g.keys.map { it.frame } == listOf(0, 1, 3, 4) && e.layers.count { it.groupId == g.id } == 2
+            val ones = frame(0) == "A-" && frame(2) == "--" && frame(3) == "-B" && frame(4) == "--"
+            s.removeKey(g.id, 4); s.runCommands()
+            val held = frame(4) == "-B" && frame(9) == "-B"
+            out.append("anim: new folder ${pass(made1)}, drawing on an empty frame starts a cel ${pass(autoCel)}, " +
+                "new cels on ones ${pass(ones)}, a removed blank lets the cel hold ${pass(held)} (${frame(0)} ${frame(2)} ${frame(3)} ${frame(9)})\n")
+            // Blank, undo, duplicate.
+            s.blankFrame(g.id, 6); s.runCommands()
+            val blank = frame(6) == "--" && frame(5) == "-B"
+            s.undo(); s.runCommands()
+            val undone = frame(6) == "-B"
+            s.duplicateCel(g.id, 8); s.runCommands()
+            val k8 = g.keys.firstOrNull { it.frame == 8 }
+            val dup = k8 != null && k8.celId != 0L && k8.celId != g.keys.first { it.frame == 3 }.celId && frame(8) == "-B" && frame(9) == "--"
+            out.append("anim: blank frame ${pass(blank)}, undo ${pass(undone)}, duplicate cel ${pass(dup)}\n")
+            // Insert and delete frames.
+            val n0 = e.frameCount
+            s.insertFrame(1); s.runCommands()
+            val ins = e.frameCount == n0 + 1 && g.keys.map { it.frame } == listOf(0, 2, 4, 9, 10) && frame(3) == "--" && frame(4) == "-B"
+            s.deleteFrame(1); s.runCommands()
+            val del = e.frameCount == n0 && g.keys.map { it.frame } == listOf(0, 1, 3, 8, 9)
+            s.removeKey(g.id, 8); s.runCommands()
+            val removed = g.keys.map { it.frame } == listOf(0, 1, 3, 9) && frame(8) == "-B" && frame(9) == "--"
+            out.append("anim: insert frame ${pass(ins)}, delete frame ${pass(del)}, remove key ${pass(removed)}\n")
+            // The whole timeline undoes and redoes as structure.
+            val keysNow = g.keys
+            s.newCel(g.id, 10); s.runCommands()
+            s.undo(); s.runCommands()
+            val undoCel = g.keys == keysNow
+            s.redo(); s.runCommands()
+            val redoCel = g.keys.any { it.frame == 10 && it.celId != 0L } && g.keys.any { it.frame == 11 && it.celId == 0L }
+            out.append("anim: new cel undo ${pass(undoCel)}, redo ${pass(redoCel)}\n")
+            // Saved and read back: the folder, its keys (by layer position) and the length.
+            s.setFps(8); s.setFrame(3); s.runCommands()
+            val store = app.projectStore
+            val proj = store.createProject("harness-anim", w, h, BG)
+            made.add(proj.id)
+            store.saveProject(proj.id, s.snapshotNow())
+            val loaded = store.loadProject(proj.id)
+            val lg = loaded?.groups?.firstOrNull { it.animated }
+            val keysByIndex = g.keys.map { k -> k.frame to if (k.celId == 0L) -1 else e.indexOf(k.celId) }
+            val e2 = DrawingEngine(w, h)
+            e2.loadExtras(loaded?.extras)
+            val saved = lg != null && lg.celKeys == keysByIndex && e2.frameCount == e.frameCount && e2.fps == 8 && e2.currentFrame == 3
+            out.append("anim: timeline survives a save ${pass(saved)}\n")
+            // Exports: three frames (red, green, blue) decoded back by Android itself.
+            run {
+                val ew = 200
+                val eh = 150
+                val x = DrawingEngine(ew, eh)
+                x.backgroundColor = 0xFFFFFFFF.toInt()
+                x.newLayer("BG")
+                val xs = DrawingSession("animx", "X", x, History())
+                xs.newAnimationFolder(); xs.runCommands()
+                val g2 = x.groups.first { it.animated }
+                val colors = intArrayOf(0xFFE02020.toInt(), 0xFF20C040.toInt(), 0xFF2040E0.toInt())
+                val cels = ArrayList<Long>()
+                cels.add(x.activeLayer!!.id)
+                for (i in 1..2) { xs.newCel(g2.id, i); xs.runCommands(); cels.add(x.activeLayer!!.id) }
+                for ((i, id) in cels.withIndex()) {
+                    val l = x.layerById(id)!!
+                    l.tiles.fillRect(android.graphics.Rect(20, 20, 180, 130), colors[i])
+                    l.touch()
+                }
+                xs.setFrameCount(3); xs.setFps(10); xs.runCommands()
+                x.markDirtyAll(); x.compositeAll()
+                fun near(p: Int, c: Int, tol: Int): Boolean =
+                    kotlin.math.abs(((p shr 16) and 255) - ((c shr 16) and 255)) <= tol &&
+                        kotlin.math.abs(((p shr 8) and 255) - ((c shr 8) and 255)) <= tol &&
+                        kotlin.math.abs((p and 255) - (c and 255)) <= tol
+                val scratch = java.io.File(app.cacheDir, "animx").apply { mkdirs() }
+                fun export(f: com.yume.app.data.ExportFormat): ByteArray {
+                    val bo = java.io.ByteArrayOutputStream()
+                    val ok = com.yume.app.data.AnimationExport.write(xs, f, bo, scratch)
+                    return if (ok) bo.toByteArray() else ByteArray(0)
+                }
+                // GIF: three frames of 10 cs, each its colour.
+                val gif = export(com.yume.app.data.ExportFormat.AnimGif)
+                @Suppress("DEPRECATION")
+                val movie = if (gif.isEmpty()) null else android.graphics.Movie.decodeByteArray(gif, 0, gif.size)
+                var gifOk = movie != null && movie.duration() == 300
+                if (movie != null) for (i in 0..2) {
+                    val bmp = Bitmap.createBitmap(movie.width(), movie.height(), Bitmap.Config.ARGB_8888)
+                    @Suppress("DEPRECATION") movie.setTime(i * 100 + 50)
+                    @Suppress("DEPRECATION") movie.draw(Canvas(bmp), 0f, 0f)
+                    if (!near(bmp.getPixel(100, 75), colors[i], 10) || !near(bmp.getPixel(5, 5), 0xFFFFFFFF.toInt(), 10)) gifOk = false
+                    bmp.recycle()
+                }
+                // WebP: three ANMF frames; the first decodes as a still; it is animated.
+                val webp = export(com.yume.app.data.ExportFormat.AnimWebp)
+                var anmf = 0
+                run {
+                    var q = 12
+                    while (q + 8 <= webp.size) {
+                        val id = String(webp, q, 4, Charsets.US_ASCII)
+                        val size = (webp[q + 4].toInt() and 255) or ((webp[q + 5].toInt() and 255) shl 8) or
+                            ((webp[q + 6].toInt() and 255) shl 16) or ((webp[q + 7].toInt() and 255) shl 24)
+                        if (id == "ANMF") anmf++
+                        q += 8 + size + (size and 1)
+                    }
+                }
+                val webpFirst = if (webp.isEmpty()) null else BitmapFactory.decodeByteArray(webp, 0, webp.size)
+                val animated = webp.isNotEmpty() && runCatching {
+                    android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(webp))) is android.graphics.drawable.AnimatedImageDrawable
+                }.getOrDefault(false)
+                val webpOk = anmf == 3 && webpFirst != null && near(webpFirst.getPixel(100, 75), colors[0], 12) && animated
+                // MP4: three frames, each its colour.
+                val mp4 = export(com.yume.app.data.ExportFormat.AnimMp4)
+                val mf = java.io.File(scratch, "check.mp4").also { it.writeBytes(mp4) }
+                var mp4Ok = mp4.isNotEmpty()
+                var mp4Info = ""
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(mf.absolutePath)
+                    val count = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
+                    if (count != 3) mp4Ok = false
+                    mp4Info = "count $count"
+                    for (i in 0..((count ?: 3) - 1).coerceIn(0, 5)) {
+                        val fb = runCatching { r.getFrameAtIndex(i) }.getOrNull()
+                        val px = fb?.getPixel(fb.width / 2, fb.height / 2)
+                        mp4Info += " " + (px?.let { Integer.toHexString(it) } ?: "null")
+                        if (i <= 2 && (fb == null || !near(px!!, colors[i], 40))) mp4Ok = false
+                        fb?.recycle()
+                    }
+                } catch (t: Throwable) { mp4Ok = false } finally { r.release(); mf.delete() }
+                // PNG zip: three exact frames.
+                val zip = export(com.yume.app.data.ExportFormat.AnimPngs)
+                var pngs = 0
+                var pngOk = zip.isNotEmpty()
+                java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zip)).use { zi ->
+                    while (true) {
+                        val entry = zi.nextEntry ?: break
+                        val b = BitmapFactory.decodeStream(zi)
+                        if (b == null || b.getPixel(100, 75) != colors[pngs] || entry.name != "frame_%04d.png".format(pngs + 1)) pngOk = false
+                        b?.recycle()
+                        pngs++
+                    }
+                }
+                pngOk = pngOk && pngs == 3
+                val restored = x.currentFrame == 2
+                out.append("anim export: GIF ${pass(gifOk)} (${gif.size} B), WebP ${pass(webpOk)} ($anmf frames, ${webp.size} B), " +
+                    "MP4 ${pass(mp4Ok)} (${mp4.size} B, $mp4Info), PNG zip ${pass(pngOk)}, frame put back ${pass(restored)}\n")
+                // APNG: three frames, each rebuilt as a still PNG and decoded by Android.
+                val apng = export(com.yume.app.data.ExportFormat.AnimApng)
+                val chunks = com.yume.app.data.AnimationExport.pngChunks(apng).orEmpty()
+                val actl = chunks.firstOrNull { it.first == "acTL" }?.second
+                val ihdr = chunks.firstOrNull { it.first == "IHDR" }?.second
+                var apngOk = actl != null && ihdr != null && com.yume.app.data.AnimationExport.be32(actl, 0) == 3 && chunks.count { it.first == "fcTL" } == 3
+                if (apngOk && ihdr != null) {
+                    // Frame by frame: the image data after each fcTL.
+                    val framesData = ArrayList<java.io.ByteArrayOutputStream>()
+                    for ((id, data) in chunks) {
+                        when (id) {
+                            "fcTL" -> framesData.add(java.io.ByteArrayOutputStream())
+                            "IDAT" -> framesData.lastOrNull()?.write(data)
+                            "fdAT" -> framesData.lastOrNull()?.write(data, 4, data.size - 4)
+                        }
+                    }
+                    fun chunk(o: java.io.ByteArrayOutputStream, id: String, d: ByteArray) {
+                        val t = id.toByteArray(Charsets.US_ASCII)
+                        o.write(byteArrayOf((d.size ushr 24).toByte(), (d.size ushr 16).toByte(), (d.size ushr 8).toByte(), d.size.toByte()))
+                        o.write(t); o.write(d)
+                        val c = java.util.zip.CRC32(); c.update(t); c.update(d)
+                        val v = c.value.toInt()
+                        o.write(byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte()))
+                    }
+                    for ((i, fd) in framesData.withIndex()) {
+                        val png = java.io.ByteArrayOutputStream()
+                        png.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
+                        chunk(png, "IHDR", ihdr); chunk(png, "IDAT", fd.toByteArray()); chunk(png, "IEND", ByteArray(0))
+                        val bytes = png.toByteArray()
+                        val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (b == null || i > 2 || !near(b.getPixel(100, 75), colors[i], 4)) apngOk = false
+                        b?.recycle()
+                    }
+                    if (framesData.size != 3) apngOk = false
+                }
+                // Sprite sheet: 2 x 2 cells of 200 x 150, three frames in order.
+                val sheet = export(com.yume.app.data.ExportFormat.AnimSheet)
+                val sb = if (sheet.isEmpty()) null else BitmapFactory.decodeByteArray(sheet, 0, sheet.size)
+                val sheetOk = sb != null && sb.width == 400 && sb.height == 300 &&
+                    near(sb.getPixel(100, 75), colors[0], 4) && near(sb.getPixel(300, 75), colors[1], 4) && near(sb.getPixel(100, 225), colors[2], 4) &&
+                    (sb.getPixel(300, 225) ushr 24) == 0
+                sb?.recycle()
+                // Only frames 2-3: a GIF of two frames, green first.
+                val bo = java.io.ByteArrayOutputStream()
+                val rangedOk0 = com.yume.app.data.AnimationExport.write(xs, com.yume.app.data.ExportFormat.AnimGif, bo, scratch, range = 1..2)
+                val rgif = bo.toByteArray()
+                @Suppress("DEPRECATION")
+                val rmovie = if (!rangedOk0 || rgif.isEmpty()) null else android.graphics.Movie.decodeByteArray(rgif, 0, rgif.size)
+                var rangedOk = rmovie != null && rmovie.duration() == 200
+                if (rmovie != null) {
+                    val bmp = Bitmap.createBitmap(rmovie.width(), rmovie.height(), Bitmap.Config.ARGB_8888)
+                    @Suppress("DEPRECATION") rmovie.setTime(50)
+                    @Suppress("DEPRECATION") rmovie.draw(Canvas(bmp), 0f, 0f)
+                    if (!near(bmp.getPixel(100, 75), colors[1], 10)) rangedOk = false
+                    bmp.recycle()
+                }
+                out.append("anim export 2: APNG ${pass(apngOk)} (${apng.size} B), sprite sheet ${pass(sheetOk)}, play range only ${pass(rangedOk)}\n")
+                // Sound: a second of 440 Hz as WAV; its waveform, and an MP4 that carries it.
+                val wav = java.io.File(scratch, "tone.wav")
+                run {
+                    val rate = 44100
+                    val samples = rate
+                    val data = java.nio.ByteBuffer.allocate(samples * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until samples) {
+                        val v = (kotlin.math.sin(2 * Math.PI * 440 * i / rate) * 16000).toInt().toShort()
+                        data.putShort(v); data.putShort(v)
+                    }
+                    val head = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    head.put("RIFF".toByteArray()); head.putInt(36 + samples * 4); head.put("WAVE".toByteArray())
+                    head.put("fmt ".toByteArray()); head.putInt(16); head.putShort(1); head.putShort(2); head.putInt(rate)
+                    head.putInt(rate * 4); head.putShort(4); head.putShort(16)
+                    head.put("data".toByteArray()); head.putInt(samples * 4)
+                    wav.writeBytes(head.array() + data.array())
+                }
+                val peaks = com.yume.app.data.AnimationAudio.peaks(wav)
+                val loud = peaks?.maxOrNull() ?: 0f
+                val peaksOk = peaks != null && peaks.size in 95..105 && loud in 0.4f..0.55f
+                val durOk = com.yume.app.data.AnimationAudio.durationMs(wav) in 950L..1050L
+                val bo2 = java.io.ByteArrayOutputStream()
+                val soundWritten = com.yume.app.data.AnimationExport.write(xs, com.yume.app.data.ExportFormat.AnimMp4, bo2, scratch, audio = wav)
+                val mf2 = java.io.File(scratch, "sound.mp4").also { it.writeBytes(bo2.toByteArray()) }
+                var tracks = ""
+                var soundOk = soundWritten
+                val ex = android.media.MediaExtractor()
+                try {
+                    ex.setDataSource(mf2.absolutePath)
+                    var audioUs = -1L
+                    var video = false
+                    for (i in 0 until ex.trackCount) {
+                        val f = ex.getTrackFormat(i)
+                        val mime = f.getString(android.media.MediaFormat.KEY_MIME) ?: ""
+                        tracks += "$mime "
+                        if (mime.startsWith("video/")) video = true
+                        if (mime.startsWith("audio/")) audioUs = if (f.containsKey(android.media.MediaFormat.KEY_DURATION)) f.getLong(android.media.MediaFormat.KEY_DURATION) else 0L
+                    }
+                    tracks += "audio ${audioUs / 1000} ms"
+                    // Three frames at 10 fps: 0.3 s of sound (AAC frames round it a little).
+                    if (!video || audioUs !in 250_000L..400_000L) soundOk = false
+                } catch (t: Throwable) { soundOk = false } finally { ex.release(); mf2.delete() }
+                out.append("anim sound: waveform ${pass(peaksOk)} (${peaks?.size} peaks, max $loud), length ${pass(durOk)}, MP4 with sound ${pass(soundOk)} ($tracks)\n")
+                scratch.deleteRecursively()
+            }
+            // Frame ranges: copy / paste (as new drawings), duplicate, delete, undo.
+            run {
+                val y = DrawingEngine(w, h)
+                y.backgroundColor = BG
+                y.newLayer("BG")
+                val ys = DrawingSession("anim2", "Y", y, History())
+                identityView(ys, w, h)
+                ys.presets = com.yume.app.engine.BrushLibrary.defaults
+                ys.assist = 0f
+                ys.quickShapeEnabled = false
+                pick(ys, pen, pen.category)
+                ys.setBrushSize(12f)
+                ys.runCommands()
+                fun ydot(x: Float, yy: Float) {
+                    ys.pushInput(InputEvent.Down(0, x, yy, 1f, 0f, false, false))
+                    ys.pushInput(InputEvent.Move(0, floatArrayOf(x + 4f), floatArrayOf(yy), floatArrayOf(1f), 0f))
+                    ys.pushInput(InputEvent.Up(0))
+                    ys.runInput(); ys.runCommands()
+                }
+                fun yinked(x: Int, yy: Int): Boolean {
+                    y.compositeAll()
+                    return ((y.compositePixel(x, yy) shr 16) and 255) < 128
+                }
+                fun yf(f: Int): String {
+                    ys.setFrame(f); ys.runCommands()
+                    return "${if (yinked(52, 50)) "A" else "-"}${if (yinked(152, 150)) "B" else "-"}"
+                }
+                ys.newAnimationFolder(); ys.runCommands()
+                val yg = y.groups.first { it.animated }
+                ydot(50f, 50f)
+                ys.setFrame(2); ys.runCommands()
+                ydot(150f, 150f)
+                val c1 = yg.keys.first { it.frame == 0 }.celId
+                val c2 = yg.keys.first { it.frame == 2 }.celId
+                val n0 = y.frameCount
+                ys.copyFrames(0, 2); ys.runCommands()
+                ys.publishIfNeeded()
+                val copied = ys.uiState.value.framesCopied == 3
+                ys.pasteFrames(4); ys.runCommands()
+                val k4 = yg.keys.firstOrNull { it.frame == 4 }?.celId ?: 0L
+                val k6 = yg.keys.firstOrNull { it.frame == 6 }?.celId ?: 0L
+                val pasted = y.frameCount == n0 + 3 && yf(4) == "A-" && yf(5) == "--" && yf(6) == "-B" && yf(7) == "--" &&
+                    k4 != 0L && k4 != c1 && k6 != 0L && k6 != c2 && y.layers.count { it.groupId == yg.id } == 4 && yf(0) == "A-"
+                ys.duplicateFrames(0, 0); ys.runCommands()
+                val duped = y.frameCount == n0 + 4 && yf(1) == "A-" && yf(2) == "--" && yf(3) == "-B"
+                ys.deleteFrames(1, 1); ys.runCommands()
+                val delOne = y.frameCount == n0 + 3 && yf(1) == "--" && yf(2) == "-B"
+                // B holds over the next frame, then the deletion covers part of the hold.
+                ys.removeKey(yg.id, 3); ys.runCommands()
+                val holds = yf(3) == "-B" && yf(4) == "A-"
+                ys.deleteFrames(2, 3); ys.runCommands()
+                val delHold = y.frameCount == n0 + 1 && yf(1) == "--" && yf(2) == "A-"
+                ys.undo(); ys.runCommands()
+                val undoDel = y.frameCount == n0 + 3 && yf(2) == "-B" && yf(3) == "-B"
+                out.append("anim frames: copy ${pass(copied)}, paste as new cels ${pass(pasted)}, duplicate ${pass(duped)}, " +
+                    "delete ${pass(delOne)}, delete over a hold ${pass(holds && delHold)}, undo ${pass(undoDel)}\n")
+                // A cel dragged along the timeline takes its hold with it.
+                ys.moveCel(yg.id, 2, 8); ys.runCommands()
+                val moved = yf(2) == "--" && yf(3) == "--" && yf(4) == "A-" && yf(8) == "-B" && yf(9) == "-B" && yf(10) == "--"
+                ys.undo(); ys.runCommands()
+                val moveUndone = yf(2) == "-B" && yf(3) == "-B" && yf(8) == "--"
+                out.append("anim move cel: with its hold ${pass(moved)}, undo ${pass(moveUndone)}\n")
+                // Play modes and the play range.
+                fun steps(mode: Int, n: Int, count: Int): String {
+                    ys.setPlayMode(mode); ys.runCommands()
+                    return (0 until count).joinToString(",") { ys.playStep(it.toLong(), n).toString() }
+                }
+                val loop = steps(0, 3, 5) == "0,1,2,0,1"
+                val ping = steps(1, 3, 7) == "0,1,2,1,0,1,2"
+                val once = steps(2, 3, 5) == "0,1,2,-1,-1"
+                ys.setPlayRange(5, 2); ys.runCommands(); ys.publishIfNeeded()
+                val range = y.playRange() == 2..5 && ys.uiState.value.rangeStart == 2 && ys.uiState.value.rangeEnd == 5
+                ys.setPlayRange(-1, -1); ys.runCommands(); ys.publishIfNeeded()
+                val cleared = y.playRange() == 0 until y.frameCount && ys.uiState.value.rangeStart == -1
+                out.append("anim playback: loop ${pass(loop)}, ping-pong ${pass(ping)}, once ${pass(once)}, play range ${pass(range)}, cleared ${pass(cleared)}\n")
+                // Onion skins in the cels' own colours, or tinted.
+                ys.setFrame(1); ys.runCommands()
+                ys.focusTrack(yg.id, 1); ys.runCommands()
+                ys.setOnionSkin(true, before = 1, after = 0); ys.setOnionOptions(colors = com.yume.app.engine.ONION_COLOURS.size); ys.runCommands()
+                fun onionAtA(): Int {
+                    val b = ys.onionOverlay() ?: return 0
+                    val sx = b.width.toFloat() / w
+                    return b.getPixel((52 * sx).toInt(), (50 * sx).toInt())
+                }
+                val own = onionAtA().let { p -> (p ushr 24) > 0 && ((p shr 16) and 255) < 80 && ((p shr 8) and 255) < 80 }
+                ys.setOnionOptions(colors = 0); ys.runCommands()
+                val tinted = onionAtA().let { p -> (p ushr 24) > 0 && ((p shr 16) and 255) > 150 && ((p shr 8) and 255) < 120 }
+                // Settings survive a save.
+                ys.setOnionOptions(colors = 2, allFolders = true); ys.setPlayMode(1); ys.setPlayRange(1, 3)
+                ys.setAudio("sound_1.wav", "Tone"); ys.setAudioMuted(true); ys.runCommands()
+                val y2 = DrawingEngine(w, h)
+                y2.loadExtras(y.extrasJson())
+                // A saved sound name that reaches outside the document is refused.
+                val y3 = DrawingEngine(w, h)
+                y3.loadExtras(y.extrasJson().replace("sound_1.wav", "../escape.wav"))
+                val kept = y2.onionColors == 2 && y2.onionAllFolders && y2.playMode == 1 && y2.rangeStart == 1 && y2.rangeEnd == 3 &&
+                    y2.audioFile == "sound_1.wav" && y2.audioName == "Tone" && y2.audioMuted && y3.audioFile == null
+                out.append("anim onion: own colours ${pass(own)}, tinted ${pass(tinted)}; settings survive a save ${pass(kept)}\n")
+            }
+        } catch (t: Throwable) {
+            out.append("anim: FAIL (${t.javaClass.simpleName}: ${t.message})\n")
+            Log.e(TAG, "anim", t)
+        } finally {
+            made.forEach { runCatching { app.projectStore.deleteProject(it) } }
+            TileStoreConfig.useSparseLayers = oldS
         }
         return out.toString()
     }
