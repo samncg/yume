@@ -111,7 +111,7 @@ internal class PaintMixer {
      * [tipAlpha] is the dab's coverage at [size] x [size] (0..255).
      * [wetMix] is how much canvas colour gets into the brush (0 = pure brush
      * colour, 1 = a blender that adds no colour), [drag] how long carried paint
-     * persists, [dryout] how fast the brush runs out of paint (0 = never),
+     * persists, [dryout] how fast the brush runs out of paint along a stroke (0 = never),
      * [bristles] how strongly individual bristle streaks show.
      */
     fun begin(
@@ -350,7 +350,6 @@ internal class PaintMixer {
         r.travel += dist
 
         val load = r.load
-        val dry = dryLength > 0f || bristles > 0f
         // Tip frame -> document: centre + rotate(angle) * (texel - n/2) * texel size.
         val texel = 2f * half / n
         val rad = Math.toRadians(angle.toDouble())
@@ -380,7 +379,8 @@ internal class PaintMixer {
 
         // Everything below is per texel: what can be worked out once per dab is.
         val given = load * touch
-        val drying = dry && !blender && given < 0.75f
+        // (A brush that never runs dry stays loaded: only a light touch gets it here.)
+        val drying = !blender && given < 0.75f
         val span = 0.7072f * n * texel + 1f
         if (rough > 0f) {
             val a0 = (r.travel - span) / diameter

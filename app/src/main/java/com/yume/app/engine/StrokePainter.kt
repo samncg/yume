@@ -1681,12 +1681,12 @@ class StrokePainter(private val engine: DrawingEngine) {
     /**
      * How much of its paint a real-paint brush gives up at the pen's pressure:
      * all of it, except at a very light touch, where the hairs only graze the
-     * canvas. A brush that runs dry sooner also needs a firmer touch, and one
-     * that never does always covers.
+     * canvas. A brush that runs dry sooner also needs a firmer touch. One that
+     * never runs dry keeps its paint however long the stroke, but skips at a
+     * light touch all the same.
      */
     private fun touchFor(brush: BrushPreset): Float {
         val dry = brush.dryout.coerceIn(0f, 1f)
-        if (dry <= 0.001f) return 1f
         val full = 0.2f + 0.15f * dry
         val t = ((pressure - TOUCH_NONE) / (full - TOUCH_NONE)).coerceIn(0f, 1f)
         return TOUCH_MIN + (1f - TOUCH_MIN) * t
