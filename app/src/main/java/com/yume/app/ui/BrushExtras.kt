@@ -203,6 +203,18 @@ fun BrushDynamics(preset: BrushPreset, session: DrawingSession) {
         label = "Start taper", valueLabel = if (preset.taperIn < 0.05f) "Off" else "%.1f×".format(preset.taperIn),
         min = 0f, max = 10f
     )
+    YumeSlider(
+        value = preset.taperOut, onChange = { v -> upd { it.copy(taperOut = v) } },
+        label = "Lift taper", valueLabel = if (preset.taperOut < 0.02f) "Off" else pct(preset.taperOut)
+    )
+    YumeSlider(
+        value = preset.variety, onChange = { v -> upd { it.copy(variety = v) } },
+        label = "Stroke variety", valueLabel = if (preset.variety < 0.02f) "Off" else pct(preset.variety)
+    )
+    if (preset.category == BrushCategory.Brush && preset.realPaint) YumeSlider(
+        value = preset.roughEdges, onChange = { v -> upd { it.copy(roughEdges = v) } },
+        label = "Rough edges", valueLabel = if (preset.roughEdges < 0.02f) "Off" else pct(preset.roughEdges)
+    )
 
     DividerLine()
     SectionLabel("Jitter")
@@ -464,7 +476,7 @@ fun BrushExtras(preset: BrushPreset, session: DrawingSession) {
         min = 0f,
         max = 359f
     )
-    if (preset.category == BrushCategory.Brush) {
+    if (preset.category == BrushCategory.Brush && !preset.realPaint) {
         YumeSlider(
             value = preset.wetMix,
             onChange = { v -> session.updatePreset { it.copy(wetMix = v) } },
@@ -472,6 +484,7 @@ fun BrushExtras(preset: BrushPreset, session: DrawingSession) {
             valueLabel = "${(preset.wetMix * 100).roundToInt()}%"
         )
     }
+    if (preset.category != BrushCategory.Eraser) RealPaintControls(preset, session)
     BrushDynamics(preset, session)
     Spacer(Modifier.height(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -481,5 +494,49 @@ fun BrushExtras(preset: BrushPreset, session: DrawingSession) {
     note?.let {
         Spacer(Modifier.height(4.dp))
         Text(it, style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim)
+    }
+}
+
+/**
+ * Real paint: the brush carries paint that picks up, drags and runs dry
+ * ([com.yume.app.engine.PaintMixer]). On a Smudge brush it turns the smudge
+ * into a wet blender that drags streaks instead of copying patches.
+ */
+@Composable
+fun RealPaintControls(preset: BrushPreset, session: DrawingSession) {
+    fun upd(f: (BrushPreset) -> BrushPreset) = session.updatePreset(f)
+    val isBrush = preset.category == BrushCategory.Brush
+    DividerLine()
+    SectionLabel("Real paint")
+    ToggleRow(Glyph.Droplet, if (isBrush) "Wet paint" else "Wet blender", preset.realPaint) { on ->
+        upd { it.copy(realPaint = on) }
+    }
+    if (!preset.realPaint) return
+    if (isBrush) {
+        YumeSlider(
+            value = preset.wetMix, onChange = { v -> upd { it.copy(wetMix = v) } },
+            label = "Mix with canvas",
+            valueLabel = if (preset.wetMix >= 0.995f) "Blender" else pct(preset.wetMix)
+        )
+    }
+    YumeSlider(
+        value = preset.drag, onChange = { v -> upd { it.copy(drag = v) } },
+        label = "Drag", valueLabel = pct(preset.drag)
+    )
+    if (isBrush) {
+        YumeSlider(
+            value = preset.dryout, onChange = { v -> upd { it.copy(dryout = v) } },
+            label = "Runs dry", valueLabel = if (preset.dryout <= 0.001f) "Never" else pct(preset.dryout)
+        )
+        YumeSlider(
+            value = preset.bristles, onChange = { v -> upd { it.copy(bristles = v) } },
+            label = "Bristles", valueLabel = if (preset.bristles <= 0.001f) "Off" else pct(preset.bristles)
+        )
+    }
+    ToggleRow(Glyph.Layers, "Mix with layers below", preset.sampleAll) { on ->
+        upd { it.copy(sampleAll = on) }
+    }
+    ToggleRow(Glyph.Palette, "Pigment mixing", preset.pigment) { on ->
+        upd { it.copy(pigment = on) }
     }
 }

@@ -259,7 +259,7 @@ class CanvasView(
         motionFilter.reset(event.x, event.y, event.eventTime)
         predictor.reset()
         predictStroke = stylus && target == Mode.Stroke && session.tool == Tool.Brush &&
-            com.yume.app.data.AppSettings.prediction
+            com.yume.app.data.AppSettings.prediction && session.activeIsPen
         session.predictedTip = null
         // The pen's samples reach us as they arrive, not batched per frame.
         if (stylus && android.os.Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(event)

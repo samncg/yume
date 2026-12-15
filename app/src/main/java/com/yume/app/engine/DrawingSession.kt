@@ -758,6 +758,9 @@ class DrawingSession(
         wakeListener?.invoke()
     }
 
+    /** Whether the active brush is a drawing instrument (gets ink previews). */
+    val activeIsPen: Boolean get() = activePreset.penLike
+
     private val activePreset: BrushPreset
         get() = presets.firstOrNull { it.id == activePresetId } ?: presets.first()
 
@@ -839,7 +842,7 @@ class DrawingSession(
      * painted) will look: the tool as it is now, since that is what paints
      * them. Null when the tool does not lay down ink.
      */
-    fun queuedInk(): LiveInk? = when (tool) {
+    fun queuedInk(): LiveInk? = if (!activePreset.penLike) null else when (tool) {
         Tool.Brush -> LiveInk(false, color, brushOpacity)
         Tool.Eraser -> LiveInk(true, color, brushOpacity)
         else -> null
@@ -1773,7 +1776,9 @@ class DrawingSession(
             cloneOffset = if (cloning) floatArrayOf(cloneDx, cloneDy) else null,
             cloneFromComposite = cloneAllLayers
         )
-        liveInk = if (brush.category == BrushCategory.Smudge || cloning) null
+        // No plain-ink preview for a painting brush: a flat line on top of
+        // paint that mixes, streaks and fades shows something it will not be.
+        liveInk = if (brush.category == BrushCategory.Smudge || cloning || !brush.penLike) null
             else LiveInk(brush.category == BrushCategory.Eraser, color, brush.opacity)
         FrameLogger.strokeActive = true
         // Cache the layers below for the tiles this stroke touches, so a frame

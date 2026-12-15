@@ -254,6 +254,32 @@ class StrokePainter(private val engine: DrawingEngine) {
     /** Distance travelled in this stroke, drives the taper-in. */
     private var travel = 0f
 
+    // Natural strokes (presets with lift taper or variety; never pens).
+    /** A stroke whose tip follows the direction waits until it has one. */
+    private var startPending = false
+    /** Pen speed in px per input sample, smoothed: how hard the lift flicks. */
+    private var moveSpeed = 0f
+    /** This stroke's tip is mirrored (variety). */
+    private var strokeFlip = false
+    /** This stroke's tip angle offset in degrees (variety). */
+    private var strokeAngle = 0f
+    /** This stroke's own copy of the tip (variety), reused by the next stroke. */
+    private var strokeDab: Bitmap? = null
+    /** The same tip before the hair load: what the mixer uses for reach. */
+    private var strokeDabRaw: Bitmap? = null
+    // Hair load across the tip, which drifts as the stroke goes (variety).
+    private var tipPx = IntArray(0)
+    private var tipOut = IntArray(0)
+    private var tipBin = IntArray(0)
+    private val tipProfile = FloatArray(TIP_BINS)
+    private var tipSeed = 0
+    private var tipBands = 12f
+    private var tipDeep = 0f
+    private var tipEvolving = false
+    /** Distance along this stroke, and where the tip was last refreshed. */
+    private var strokeTravel = 0f
+    private var tipTravel = 0f
+
     /** The brush's pressure curve (null = linear). */
     private var curve: PressureCurve? = null
     /** Pen speed (document px per input sample, smoothed) for velocity dynamics. */
@@ -323,7 +349,27 @@ class StrokePainter(private val engine: DrawingEngine) {
             jitterColor(color, brush.strokeHueJitter, brush.strokeSatJitter, brush.strokeLumJitter)
         } else {
             color
+        }.let { c ->
+            // Variety: paint is never mixed twice the same, a hair of colour.
+            val v = if (brush.penLike) 0f else brush.variety
+            if (v > 0f && brush.category == BrushCategory.Brush) {
+                jitterColor(c, 0.012f * v, 0.05f * v, 0.04f * v)
+            } else c
         }
+        val v = if (brush.penLike) 0f else brush.variety
+        if (v > 0f) {
+            strokeFlip = random.nextBoolean()
+            strokeAngle = (random.nextFloat() - 0.5f) * 2f * 9f * v
+        } else {
+            strokeFlip = false
+            strokeAngle = 0f
+        }
+        moveSpeed = 0f
+        tipEvolving = false
+        strokeTravel = 0f
+        tipTravel = 0f
+        if (v > 0f) dab?.let { base -> varyTip(base, brush, v)?.let { dab = it } }
+        clearTipCache()
         dirty.setEmpty()
         assist = assistStrength.coerceIn(0f, 1f)
         assistCount = 0
@@ -356,7 +402,7 @@ class StrokePainter(private val engine: DrawingEngine) {
         // what each dab lays down. Smudge and wet-bleed brushes keep the old
         // per-dab meaning: they move paint that is already there.
         releaseShadows()
-        strokeOpacity = if (!smudge && !brush.bleeds && brush.opacity < 0.995f &&
+        strokeOpacity = if (!smudge && !brush.bleeds && !brush.realPaint && brush.opacity < 0.995f &&
             (brush.category == BrushCategory.Brush || brush.category == BrushCategory.Eraser)
         ) brush.opacity.coerceIn(0.01f, 1f) else 1f
         baseAlpha = if (strokeOpacity < 1f) brush.flow.coerceIn(0.02f, 1f)
@@ -365,6 +411,10 @@ class StrokePainter(private val engine: DrawingEngine) {
         mixColor = strokeColor
         mixFilter = null
         travelAngle = 0f
+        mixOn = brush.realPaint && !clone && !maskMode &&
+            ((brush.category == BrushCategory.Brush && brush.sprayCount <= 1) || smudge)
+        if (mixOn) setupMixer(brush, strokeColor)
+        surface.begin(surfaceTarget)
 
         val useSparse = target.paintStore.isSparse
         if (useSparse) {
@@ -420,7 +470,13 @@ class StrokePainter(private val engine: DrawingEngine) {
         tilt = initialTilt.coerceIn(0f, 1f)
         isActive = true
 
-        stampAt(x, y, sizeFor(pressure, tilt), alphaFor(pressure, tilt))
+        // A tip that turns with the stroke has no direction yet: stamped now it
+        // would point anywhere, and the first jittery millimetres would fan
+        // it about into a scatter of dabs. It is laid once the pen has moved.
+        startPending = brush.rotationMode == 1 && !brush.penLike &&
+            (brush.taperOut > 0f || brush.variety > 0f)
+        if (!startPending) stampAt(x, y, sizeFor(pressure, tilt), alphaFor(pressure, tilt))
+        surface.flush()
     }
 
     fun move(x: Float, y: Float, pressureIn: Float, tiltIn: Float) {
@@ -431,6 +487,7 @@ class StrokePainter(private val engine: DrawingEngine) {
             val d = hypot(x - lastRawX, y - lastRawY)
             speed += (d - speed) * 0.3f
         }
+        moveSpeed += (hypot(x - lastRawX, y - lastRawY) - moveSpeed) * 0.35f
         lastRawX = x
         lastRawY = y
         val mapped = mapPressure(pressureIn.coerceIn(0.02f, 1f))
@@ -496,6 +553,12 @@ class StrokePainter(private val engine: DrawingEngine) {
         val ux = dx / dist
         val uy = dy / dist
         travelAngle = Math.toDegrees(kotlin.math.atan2(uy, ux).toDouble()).toFloat()
+        if (startPending) {
+            // Wait for a settled direction, then lay the first dab facing it.
+            if (dist < max(2f, size * 0.3f)) return
+            startPending = false
+            stampAt(lastX, lastY, size, alphaFor(pressure, tilt))
+        }
         var remaining = dist
         var px = lastX
         var py = lastY
@@ -508,9 +571,14 @@ class StrokePainter(private val engine: DrawingEngine) {
             remaining -= advance
             distanceSinceStamp = 0f
             travel += step
+            strokeTravel += step
+            val tipT0 = System.nanoTime()
+            evolveTip(size)
+            mixTipNs += System.nanoTime() - tipT0
             stampAt(px, py, size, alphaFor(pressure, tilt))
             guard++
         }
+        surface.flush()
         distanceSinceStamp += remaining
         lastX = smoothX
         lastY = smoothY
@@ -521,22 +589,40 @@ class StrokePainter(private val engine: DrawingEngine) {
         // Assist and streamline both lag behind the input; close the gap so the
         // stroke always reaches the point where the user lifted the pen.
         val brush = preset
+        if (brush != null && startPending) {
+            // A tap: the pen never moved far enough to have a direction.
+            startPending = false
+            stampAt(lastX, lastY, sizeFor(pressure, tilt), alphaFor(pressure, tilt))
+        }
+        var endX = lastX
+        var endY = lastY
         if (brush != null) {
             val dx = lastRawX - lastX
             val dy = lastRawY - lastY
             if (hypot(dx, dy) > 0.75f) {
+                endX = lastRawX
+                endY = lastRawY
                 // The pen is lifting, so the last pressure is near zero: drawn at
                 // that size alone the gap became a thin stub or a dot sticking
                 // out of the full-width stroke. It narrows from the last stamp
                 // instead, so the stroke tapers into the lift point.
                 // Down to the pressure the pen really had when it left.
-                val endSize = sizeFor(rawPressure, tilt)
-                val endAlpha = alphaFor(rawPressure, tilt)
+                var endSize = sizeFor(rawPressure, tilt)
+                var endAlpha = alphaFor(rawPressure, tilt)
                 val fromSize = if (lastStampSize > 0f) lastStampSize else endSize
                 val fromAlpha = if (lastStampSize > 0f) lastStampAlpha else endAlpha
+                if (brush.taperOut > 0f && !brush.penLike) {
+                    // A brush does not come to a point as it lifts: it keeps
+                    // most of its width, and the lift fade (liftTail) ends it.
+                    endSize = max(endSize, fromSize * 0.85f)
+                    endAlpha = max(endAlpha, fromAlpha * 0.8f)
+                }
                 stampTaper(lastX, lastY, lastRawX, lastRawY, fromSize, endSize, fromAlpha, endAlpha)
             }
+            if (brush.taperOut > 0f && !brush.penLike && lastStampSize > 0f) liftTail(brush, endX, endY)
         }
+        surface.flush()
+        surface.drop()
         val c = canvas
         if (c != null && clipped) {
             runCatching { c.restore() }
@@ -554,6 +640,133 @@ class StrokePainter(private val engine: DrawingEngine) {
         clearTipCache()
         strokeOpacity = 1f
         // tileCapture deliberately survives: the session turns it into a patch.
+    }
+
+    /**
+     * Lift taper: a brush leaving the canvas keeps moving for a moment while
+     * its bristles come off. It does not come to a point: it keeps most of its
+     * width while the paint thins away to nothing, a soft feathered end. A
+     * flick leaves a longer fade than a stop.
+     */
+    private fun liftTail(brush: BrushPreset, x: Float, y: Float) {
+        val size0 = lastStampSize
+        val alpha0 = lastStampAlpha
+        val flick = (moveSpeed / max(1f, size0 * 0.06f)).coerceIn(0.4f, 1.4f)
+        val len = brush.taperOut.coerceIn(0f, 1f) * size0 * 0.45f * flick
+        if (len < 1.5f) return
+        val a = Math.toRadians(travelAngle.toDouble())
+        val x1 = x + kotlin.math.cos(a).toFloat() * len
+        val y1 = y + kotlin.math.sin(a).toFloat() * len
+        stampTaper(x, y, x1, y1, size0, size0 * 0.85f, alpha0 * 0.6f, 0.004f)
+    }
+
+    /**
+     * This stroke's own tip: the shared tip, mirrored at random, and for a tip
+     * that turns with the stroke, with its hairs loaded unevenly, a pattern
+     * that runs along the stroke as streaks. A real brush never carries paint
+     * the same way twice.
+     */
+    private fun varyTip(base: Bitmap, brush: BrushPreset, v: Float): Bitmap? {
+        val shaped = brush.shapeId.isNotEmpty()
+        val streaks = brush.rotationMode == 1
+        if (!shaped && !streaks) return null
+        val w = base.width
+        val h = base.height
+        val out = strokeDab?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+            ?: runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull()
+                ?.also { strokeDab?.recycle(); strokeDab = it }
+            ?: return null
+        val c = Canvas(out)
+        c.drawColor(0, BlendMode.CLEAR)
+        if (strokeFlip && shaped) c.scale(-1f, 1f, w * 0.5f, h * 0.5f)
+        c.drawBitmap(base, 0f, 0f, null)
+        if (!streaks) return out
+        // Streaks run along the travel direction, which in the tip's own frame
+        // lies at -(rotation + angle offset); the load varies across it.
+        val a = Math.toRadians((-(brush.rotation + strokeAngle)).toDouble())
+        val qx = -kotlin.math.sin(a).toFloat()
+        val qy = kotlin.math.cos(a).toFloat()
+        val nn = w * h
+        if (tipPx.size != nn) { tipPx = IntArray(nn); tipOut = IntArray(nn); tipBin = IntArray(nn) }
+        out.getPixels(tipPx, 0, w, 0, 0, w, h)
+        strokeDabRaw = strokeDabRaw?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+            ?: runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull()
+                ?.also { strokeDabRaw?.recycle() }
+        strokeDabRaw?.setPixels(tipPx, 0, w, 0, 0, w, h)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val inv = 1f / max(w, h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val u = ((x - cx) * qx + (y - cy) * qy) * inv // -0.71 .. 0.71
+                tipBin[y * w + x] = ((u / 1.42f + 0.5f) * TIP_BINS).toInt().coerceIn(0, TIP_BINS - 1)
+            }
+        }
+        tipSeed = random.nextInt()
+        // Lattice points across the tip: hair groups no finer than a few px
+        // at the brush's size, or the pattern aliases into a weave.
+        tipBands = (brush.size / 4f).coerceIn(6f, 32f) * (0.75f + random.nextFloat() * 0.5f)
+        tipDeep = 0.5f * v
+        tipEvolving = true
+        applyTipPhase(out, 0f)
+        return out
+    }
+
+    /**
+     * Writes the tip's hair load at [phase] (brush widths along the stroke):
+     * two thirds of the pattern hold for the whole stroke, one third wanders,
+     * so the texture shifts gently as the brush picks up and sheds paint.
+     */
+    private fun applyTipPhase(out: Bitmap, phase: Float, redraw: Boolean = true) {
+        val row = phase * 0.4f
+        val r0 = floor(row).toInt()
+        val fr = (row - r0).let { it * it * (3f - 2f * it) }
+        for (b in 0 until TIP_BINS) {
+            val u = (b + 0.5f) / TIP_BINS
+            val still = 0.6f * streakNoise(tipSeed, u * tipBands) +
+                0.4f * streakNoise(tipSeed + 77, u * tipBands * 2.1f)
+            val m0 = streakNoise(tipSeed + 1013 * r0 + 5, u * tipBands * 1.5f)
+            val m1 = streakNoise(tipSeed + 1013 * (r0 + 1) + 5, u * tipBands * 1.5f)
+            val n = 0.65f * still + 0.35f * (m0 + (m1 - m0) * fr)
+            tipProfile[b] = (1f - tipDeep * (1f - n)).coerceIn(0f, 1f)
+        }
+        // Real paint takes the hair load straight from the profile (hairNow);
+        // only brushes that stamp the tip itself need its picture redrawn.
+        if (!redraw) return
+        val src = tipPx
+        val dst = tipOut
+        for (i in src.indices) {
+            val p = src[i]
+            val al = p ushr 24
+            dst[i] = if (al == 0) 0 else (((al * tipProfile[tipBin[i]]).toInt()) shl 24) or (p and 0xFFFFFF)
+        }
+        out.setPixels(dst, 0, out.width, 0, 0, out.width, out.height)
+    }
+
+    /** Moves the hair load along once the brush has gone a third of its width. */
+    private fun evolveTip(size: Float) {
+        if (!tipEvolving) return
+        if (strokeTravel - tipTravel < max(4f, size * 0.33f)) return
+        tipTravel = strokeTravel
+        val out = strokeDab ?: return
+        if (out.isRecycled) return
+        val stamps = !mixOn || preset?.bleeds == true
+        applyTipPhase(out, strokeTravel / max(1f, size), redraw = stamps)
+        if (stamps) clearTipCache()
+        if (mixOn && mixBin.size == mixN * mixN) mixer.setHair(hairNow())
+    }
+
+    /** Smooth 1D value noise in 0..1. */
+    private fun streakNoise(seed: Int, t: Float): Float {
+        val i = floor(t).toInt()
+        val f = t - i
+        fun h(k: Int): Float {
+            var x = (k * 374761393) xor (seed * 668265263)
+            x = (x xor (x ushr 13)) * 1274126177
+            return ((x xor (x ushr 16)) and 0xFFFF) / 65535f
+        }
+        val s = f * f * (3f - 2f * f)
+        return h(i) + (h(i + 1) - h(i)) * s
     }
 
     private fun sizeFor(pressure: Float, tilt: Float): Float {
@@ -631,6 +844,7 @@ class StrokePainter(private val engine: DrawingEngine) {
     }
 
     private fun stampAt(x: Float, y: Float, size0: Float, alpha0: Float) {
+        mixCopy = 0
         lastStampSize = size0
         lastStampAlpha = alpha0
         var size = size0
@@ -647,6 +861,13 @@ class StrokePainter(private val engine: DrawingEngine) {
         liveY = y
         liveSize = sized
         val ang = stampAngle()
+        stampCopies(x, y, sized, alpha, ang)
+        lastStampX = x
+        lastStampY = y
+    }
+
+    /** One stamp and its symmetry copies. */
+    private fun stampCopies(x: Float, y: Float, sized: Float, alpha: Float, ang: Float) {
         stampWrap(x, y, sized, alpha, ang)
         if (engine.symmetryX) {
             stampWrap(engine.symmetryXPos * 2f - x, y, sized, alpha, if (ang == 0f) 0f else 180f - ang)
@@ -684,8 +905,6 @@ class StrokePainter(private val engine: DrawingEngine) {
                 }
             }
         }
-        lastStampX = x
-        lastStampY = y
     }
 
     /** Size / alpha of the last stamp of the stroke (0 = none yet). */
@@ -748,7 +967,7 @@ class StrokePainter(private val engine: DrawingEngine) {
             3 -> random.nextFloat() * 360f
             else -> 0f
         }
-        return base + brush.rotation
+        return base + brush.rotation + strokeAngle
     }
 
     /**
@@ -843,6 +1062,16 @@ class StrokePainter(private val engine: DrawingEngine) {
         val maskEdit = layer?.editMask == true
         if (clone) {
             stampClone(d, sx, sy, half, alpha)
+            return
+        }
+        if (mixOn) {
+            stampMix(brush, sx, sy, half, alpha, angle)
+            if (brush.bleeds && !maskEdit) {
+                // The bleed works on the layer itself.
+                surface.flush()
+                surface.drop()
+                stampBleed(d, brush, sx, sy, half, alpha, if (smudge) brush.bleed else brush.bleed * 0.7f, brush.bleedPaint)
+            }
             return
         }
         if (smudge) {
@@ -1269,6 +1498,335 @@ class StrokePainter(private val engine: DrawingEngine) {
         ensureSmudgePatch(size, size)
     }
 
+    // ------------------------------------------------------------ real paint
+
+    /** True while the stroke paints with [PaintMixer]. */
+    private var mixOn = false
+    /** Which symmetry / pattern copy the next mixer dab belongs to. */
+    private var mixCopy = 0
+    private val mixer = PaintMixer()
+    private var mixN = 0
+    private var mixIn: Bitmap? = null
+    private var mixInCanvas: Canvas? = null
+    private var mixOutColour: Bitmap? = null
+    private var mixOutCover: Bitmap? = null
+    private var mixUnder = IntArray(0)
+    private var mixColourPx = IntArray(0)
+    private var mixCoverPx = IntArray(0)
+    private var mixPatch: Bitmap? = null
+    private var mixScratchColour: Bitmap? = null
+    private var mixScratchCover: Bitmap? = null
+    private var mixScratchColourCanvas: Canvas? = null
+    private var mixScratchCoverCanvas: Canvas? = null
+    private val mixRect = Rect()
+    private val mixSrc = Rect()
+    private val mixSamplePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.SRC }
+    private val mixCoverPaint = Paint().apply { blendMode = BlendMode.DST_OUT }
+    private val mixAddPaint = Paint().apply { blendMode = BlendMode.PLUS }
+    private val mixLockPaint = Paint().apply { blendMode = BlendMode.SRC_ATOP }
+
+    /** The canvas around the tip, in memory, while a real-paint stroke works on it. */
+    private val surface = PaintSurface()
+    private val writePaint = Paint().apply { blendMode = BlendMode.SRC }
+
+    private val surfaceTarget = object : PaintSurface.Target {
+        // The brush meets the wet paint that was there before the stroke:
+        // reading the live layer, its trailing bristles would only pick up
+        // what its own leading bristles had just laid, and the stroke would
+        // turn into its own colour (or, for a blender, smear its first dab
+        // across everything). What it carries along comes from the reservoir.
+        override fun readBase(rect: Rect, out: Bitmap) {
+            val st = store
+            val c = Canvas(out)
+            if (st == null) {
+                c.drawColor(0, BlendMode.CLEAR)
+                c.drawBitmap(engine.strokeBase, rect, Rect(0, 0, rect.width(), rect.height()), writePaint)
+                return
+            }
+            // Tiles the stroke has not touched are still as they were.
+            st.readRectInto(rect, out)
+            val cap = tileCapture ?: return
+            val t = st.tileSize
+            c.clipRect(0, 0, rect.width(), rect.height())
+            c.translate(-rect.left.toFloat(), -rect.top.toFloat())
+            for (ty in rect.top / t..(rect.bottom - 1) / t) {
+                for (tx in rect.left / t..(rect.right - 1) / t) {
+                    if (!cap.has(tx, ty)) continue
+                    val before = cap.beforeAt(tx, ty)
+                    if (before != null) {
+                        c.drawBitmap(before, (tx * t).toFloat(), (ty * t).toFloat(), writePaint)
+                    } else {
+                        val k = c.save()
+                        c.clipRect(tx * t, ty * t, tx * t + t, ty * t + t)
+                        c.drawColor(st.defaultPixel, BlendMode.SRC)
+                        c.restoreToCount(k)
+                    }
+                }
+            }
+        }
+
+        override fun readLive(rect: Rect, out: Bitmap) {
+            (store ?: layer?.paintStore ?: return).readRectInto(rect, out)
+        }
+
+        override fun write(rect: Rect, src: Bitmap, from: Rect) {
+            val st = store
+            if (st == null) {
+                canvas?.drawBitmap(src, from, rect, writePaint)
+                return
+            }
+            val sel = selectionClip
+            val ts = st.tileSize
+            for (ty in rect.top / ts..(rect.bottom - 1) / ts) {
+                for (tx in rect.left / ts..(rect.right - 1) / ts) {
+                    tileCapture?.capture(tx, ty)
+                    st.editTile(tx, ty) { tc ->
+                        if (sel != null) tc.clipPath(sel)
+                        tc.drawBitmap(src, from, rect, writePaint)
+                    }
+                }
+            }
+        }
+    }
+
+    private val mixRows = object : PaintMixer.Rows {
+        private var win: PaintSurface.Window? = null
+        private var x = 0f
+        private var y = 0f
+        private var half = 1f
+        private var angle = 0f
+        fun set(w: PaintSurface.Window, x: Float, y: Float, half: Float, angle: Float) {
+            win = w; this.x = x; this.y = y; this.half = half; this.angle = angle
+        }
+        override fun under(v0: Int, v1: Int) {
+            surface.sample(win ?: return, x, y, half, angle, mixN, mixer.mask, mixUnder, v0, v1)
+        }
+        override fun done(v0: Int, v1: Int) = surface.pack(mixN, mixColourPx, mixCoverPx, v0, v1)
+    }
+
+    /**
+     * Sizes the reservoir from the brush (one texel per pixel up to
+     * [MIX_MAX]) and samples the tip's coverage at that size once.
+     */
+    /** A tip's alpha resampled to [n] x [n] (the current tip by default). */
+    private fun tipAlpha(n: Int, from: Bitmap? = dab): IntArray? {
+        val d = from ?: return null
+        val tip = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+        Canvas(tip).drawBitmap(d, null, RectF(0f, 0f, n.toFloat(), n.toFloat()),
+            Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        val px = IntArray(n * n)
+        tip.getPixels(px, 0, n, 0, 0, n, n)
+        tip.recycle()
+        for (i in px.indices) px[i] = px[i] ushr 24
+        return px
+    }
+
+    private fun setupMixer(brush: BrushPreset, colour: Int) {
+        val n = ceil(brush.size).toInt().coerceIn(12, MIX_MAX)
+        if (n != mixN || mixIn?.isRecycled != false) {
+            mixIn?.recycle(); mixOutColour?.recycle(); mixOutCover?.recycle()
+            mixIn = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+            mixInCanvas = Canvas(mixIn!!)
+            mixOutColour = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+            mixOutCover = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+            mixUnder = IntArray(n * n)
+            mixColourPx = IntArray(n * n)
+            mixCoverPx = IntArray(n * n)
+            mixN = n
+        }
+        // With a hair-load pattern the mixer takes the clean tip for reach and
+        // the pattern separately as paint thickness.
+        val raw = strokeDabRaw?.takeIf { tipEvolving && !it.isRecycled }
+        val px = tipAlpha(n, raw ?: dab) ?: return
+        mixer.begin(
+            n, px, brush.size,
+            wetMix = brush.wetMix, drag = brush.drag, dryout = brush.dryout,
+            bristles = brush.bristles, pigment = brush.pigment,
+            blender = smudge, seed = random.nextInt(), spacing = brush.spacing,
+            variety = if (brush.penLike) 0f else brush.variety,
+            roughEdges = if (brush.penLike || smudge) 0f else brush.roughEdges
+        )
+        mixer.setColour(colour)
+        if (raw != null) {
+            setupHairBins(n)
+            mixer.setHair(hairNow())
+        }
+    }
+
+    /** Which hair of [tipProfile] each mixer texel belongs to, for this stroke. */
+    private var mixBin = IntArray(0)
+    private var mixHair = FloatArray(0)
+
+    private fun setupHairBins(n: Int) {
+        val w = strokeDab?.width ?: return
+        val h = strokeDab?.height ?: w
+        if (mixBin.size != n * n) { mixBin = IntArray(n * n); mixHair = FloatArray(n * n) }
+        for (y in 0 until n) {
+            val sy = ((y + 0.5f) * h / n).toInt().coerceIn(0, h - 1)
+            for (x in 0 until n) {
+                val sx = ((x + 0.5f) * w / n).toInt().coerceIn(0, w - 1)
+                mixBin[y * n + x] = tipBin[sy * w + sx]
+            }
+        }
+    }
+
+    /** This stroke's hair load in the mixer's tip frame. */
+    private fun hairNow(): FloatArray {
+        val bin = mixBin
+        val out = mixHair
+        for (i in bin.indices) out[i] = tipProfile[bin[i]]
+        return out
+    }
+
+    /**
+     * How much of its paint a real-paint brush gives up at the pen's pressure:
+     * all of it, except at a very light touch, where the hairs only graze the
+     * canvas. A brush that runs dry sooner also needs a firmer touch, and one
+     * that never does always covers.
+     */
+    private fun touchFor(brush: BrushPreset): Float {
+        val dry = brush.dryout.coerceIn(0f, 1f)
+        if (dry <= 0.001f) return 1f
+        val full = 0.2f + 0.15f * dry
+        val t = ((pressure - TOUCH_NONE) / (full - TOUCH_NONE)).coerceIn(0f, 1f)
+        return TOUCH_MIN + (1f - TOUCH_MIN) * t
+    }
+
+    /**
+     * One real-paint dab: read the canvas under the tip into the tip frame,
+     * let [PaintMixer] pick up, mix and dry, then lerp the layer toward the
+     * result by the tip's coverage. The mixer's output is resampled into a
+     * scratch the size of the dab's box and blitted 1:1, like [stampDab], so
+     * dense and tiled layers get the same pixels.
+     */
+    private fun stampMix(brush: BrushPreset, x: Float, y: Float, half: Float, alpha: Float, angle: Float) {
+        val target = layer ?: return
+        val n = mixN
+        val copy = mixCopy++
+
+        val reach = (if (angle != 0f) half * 1.4143f else half) + 1f
+        val px = mixRect
+        px.set(floor(x - reach).toInt(), floor(y - reach).toInt(), ceil(x + reach).toInt(), ceil(y + reach).toInt())
+        if (!px.intersect(0, 0, engine.width, engine.height)) return
+        val sel = selectionClip
+        val selBounds = selectionBounds
+        if (sel != null && selBounds != null) {
+            dabBoundsF.set(px)
+            if (!RectF.intersects(selBounds, dabBoundsF)) return
+        }
+        // Per-dab colour jitter changes what the brush is loaded with.
+        if (!smudge && (brush.hueJitter > 0f || brush.satJitter > 0f || brush.lumJitter > 0f)) {
+            mixer.setColour(jitterColor(brushColor, brush.hueJitter, brush.satJitter, brush.lumJitter))
+        }
+        if (!brush.sampleAll) {
+            val t0 = System.nanoTime()
+            val win = surface.acquire(copy, px, engine.width, engine.height) ?: return
+            mixRows.set(win, x, y, half, angle)
+            surface.prepareTip(n)
+            val t1 = System.nanoTime()
+            mixer.dab(copy, mixUnder, mixColourPx, mixCoverPx, x, y, half, angle, alpha, underIsLayer = true, io = mixRows, touch = touchFor(brush))
+            val t2 = System.nanoTime()
+            surface.lay(win, px, x, y, half, angle, n, target.alphaLock)
+            mixDabs++
+            mixReadNs += t1 - t0
+            mixMixNs += t2 - t1
+            mixWriteNs += System.nanoTime() - t2
+            return
+        }
+        // Mixing with every visible layer needs the picture as it is at this
+        // dab, so each one goes through the layer itself.
+        val inCanvas = mixInCanvas ?: return
+        val w = px.width()
+        val h = px.height()
+
+        val t0 = System.nanoTime()
+        // 1. The canvas under the tip, into the tip frame.
+        // Grow-only scratches: the dab size changes with pressure on every dab.
+        val patch = mixPatch?.takeIf { !it.isRecycled && it.width >= w && it.height >= h }
+            ?: Bitmap.createBitmap(max(w, mixPatch?.width ?: 0), max(h, mixPatch?.height ?: 0), Bitmap.Config.ARGB_8888)
+                .also { mixPatch?.recycle(); mixPatch = it }
+        mixSrc.set(0, 0, w, h)
+        engine.readCompositeRect(px, patch)
+        val scale = n / (2f * half)
+        inCanvas.drawColor(0, BlendMode.CLEAR)
+        val s0 = inCanvas.save()
+        inCanvas.translate(n * 0.5f, n * 0.5f)
+        inCanvas.scale(scale, scale)
+        if (angle != 0f) inCanvas.rotate(-angle)
+        inCanvas.translate(px.left - x, px.top - y)
+        dabBoundsF.set(0f, 0f, w.toFloat(), h.toFloat())
+        inCanvas.drawBitmap(patch, mixSrc, dabBoundsF, mixSamplePaint)
+        inCanvas.restoreToCount(s0)
+        mixIn!!.getPixels(mixUnder, 0, n, 0, 0, n, n)
+
+        val t1 = System.nanoTime()
+        // 2. Mix.
+        mixer.dab(copy, mixUnder, mixColourPx, mixCoverPx, x, y, half, angle, alpha, touch = touchFor(brush))
+        val t2 = System.nanoTime()
+        mixDabs++
+        mixReadNs += t1 - t0
+        mixMixNs += t2 - t1
+        val outC = mixOutColour ?: return
+        val outM = mixOutCover ?: return
+        outC.setPixels(mixColourPx, 0, n, 0, 0, n, n)
+        outM.setPixels(mixCoverPx, 0, n, 0, 0, n, n)
+
+        // 3. Back to the dab's box in document space.
+        var sC = mixScratchColour
+        var sM = mixScratchCover
+        if (sC == null || sM == null || sC.isRecycled || sC.width < w || sC.height < h) {
+            val nw = max(w, sC?.width ?: 0)
+            val nh = max(h, sC?.height ?: 0)
+            sC?.recycle(); sM?.recycle()
+            sC = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888)
+            sM = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888)
+            mixScratchColour = sC; mixScratchCover = sM
+            mixScratchColourCanvas = Canvas(sC); mixScratchCoverCanvas = Canvas(sM)
+        }
+        val inv = 1f / scale
+        fun resample(src: Bitmap, c: Canvas) {
+            c.drawColor(0, BlendMode.CLEAR)
+            val k = c.save()
+            c.clipRect(0, 0, w, h)
+            c.translate(x - px.left, y - px.top)
+            if (angle != 0f) c.rotate(angle)
+            c.scale(inv, inv)
+            c.translate(-n * 0.5f, -n * 0.5f)
+            c.drawBitmap(src, 0f, 0f, mixSamplePaint)
+            c.restoreToCount(k)
+        }
+        resample(outC, mixScratchColourCanvas ?: return)
+        resample(outM, mixScratchCoverCanvas ?: return)
+
+        // 4. Lerp the layer toward the paint: out = layer * (1 - cover) + paint * cover.
+        val lock = target.alphaLock
+        fun apply(c: Canvas) {
+            if (lock) {
+                c.drawBitmap(sC, mixSrc, px, mixLockPaint)
+            } else {
+                c.drawBitmap(sM, mixSrc, px, mixCoverPaint)
+                c.drawBitmap(sC, mixSrc, px, mixAddPaint)
+            }
+        }
+        val st = store
+        if (st == null) {
+            apply(canvas ?: return)
+            mixWriteNs += System.nanoTime() - t2
+            return
+        }
+        val ts = st.tileSize
+        for (ty in px.top / ts..(px.bottom - 1) / ts) {
+            for (tx in px.left / ts..(px.right - 1) / ts) {
+                tileCapture?.capture(tx, ty)
+                st.editTile(tx, ty) { tc ->
+                    if (sel != null) tc.clipPath(sel)
+                    apply(tc)
+                }
+            }
+        }
+        mixWriteNs += System.nanoTime() - t2
+    }
+
     /**
      * Lifts the pixels under the previous stamp into [smudgeBuffer], cuts them to
      * a soft dab, and lays them down at the current position. Repeating along the
@@ -1386,6 +1944,7 @@ class StrokePainter(private val engine: DrawingEngine) {
 
     /** Rolls the layer back to the pre-stroke snapshot. */
     fun cancel() {
+        surface.drop()
         val target = layer
         val c = canvas
         if (c != null && clipped) runCatching { c.restore() }
@@ -1513,8 +2072,28 @@ class StrokePainter(private val engine: DrawingEngine) {
 
         /** Resolution of the smudge sample buffer (1:1 with the dab rect). */
         private const val SMUDGE_RES = 128
+        /** Largest real-paint reservoir edge, in texels. */
+        private const val MIX_MAX = 112
+private const val TIP_BINS = 128
 
         // Debug counters read by the harness benchmark; harmless in the app.
+        /** Real paint: the pressure at which a brush barely marks, and how much paint it still gives. */
+        private const val TOUCH_NONE = 0.03f
+        private const val TOUCH_MIN = 0.22f
+
+        // Real paint: dabs, and time in the tip refresh, the canvas read, the
+        // mixing and the write back (ns), for the paint benchmark.
+        @JvmField var mixDabs = 0L
+        @JvmField var mixTipNs = 0L
+        @JvmField var mixReadNs = 0L
+        @JvmField var mixMixNs = 0L
+        @JvmField var mixWriteNs = 0L
+        fun resetMixStats() { mixDabs = 0; mixTipNs = 0; mixReadNs = 0; mixMixNs = 0; mixWriteNs = 0 }
+        fun mixStats(): String {
+            val d = max(1L, mixDabs) * 1000.0
+            return "dabs %d us/dab: tip %.1f read %.1f mix %.1f write %.1f".format(
+                mixDabs, mixTipNs / d, mixReadNs / d, mixMixNs / d, mixWriteNs / d)
+        }
         @JvmField var statDabs = 0L
         @JvmField var statWriteDraws = 0L
         @JvmField var statWritePx = 0L

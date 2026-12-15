@@ -98,8 +98,47 @@ data class BrushPreset(
     /** How far bleeding spreads beyond the brush, as a fraction of its size. */
     val bleedSpread: Float = 0.5f,
     /** Brush colour carried into the bleed (0 = a pure blender). */
-    val bleedPaint: Float = 0f
+    val bleedPaint: Float = 0f,
+    /**
+     * Real paint ([PaintMixer]): the brush carries a reservoir of paint that
+     * picks up what is under it pixel by pixel, drags it along in streaks and
+     * runs dry. [wetMix] is how much of the canvas gets into the brush.
+     */
+    val realPaint: Boolean = false,
+    /** Real paint: how long picked-up paint is carried along (0..1). */
+    val drag: Float = 0.5f,
+    /** Real paint: how fast the brush runs out of paint, and how it skips at a very light touch (0 = never). */
+    val dryout: Float = 0f,
+    /** Real paint: how strongly the bristle streaks show (0..1). */
+    val bristles: Float = 0f,
+    /** Real paint: mix with everything visible, not only this layer. */
+    val sampleAll: Boolean = false,
+    /** Real paint: subtractive (pigment) mixing; blue and yellow make green. */
+    val pigment: Boolean = false,
+    /**
+     * Lift taper (0..1): when the pen leaves, the stroke narrows and thins into
+     * a short tail along its last direction, as a brush lifting off does. A
+     * flick gives a longer tail than a stop.
+     */
+    val taperOut: Float = 0f,
+    /**
+     * Stroke variety (0..1): each stroke gets its own tip mirroring and angle,
+     * bristle pattern, paint load and a hair of colour, so no two strokes are
+     * copies of each other.
+     */
+    val variety: Float = 0f,
+    /**
+     * Rough edges (0..1), real paint only: the hairs at the sides of the brush
+     * end at different widths, so a stroke's edges are ragged and broken
+     * rather than a clean line.
+     */
+    val roughEdges: Float = 0f
 ) {
+    /** Pens, calligraphy and erasers stay exact; everything else may vary. */
+    val penLike: Boolean
+        get() = category == BrushCategory.Eraser || group in PEN_GROUPS ||
+            spacing >= 0.5f || sprayCount > 1
+
     /** Cache key for the procedurally generated dab bitmap. */
     val dabKey: String
         get() = if (wetEdges <= 0f) "$hardness|$grain|$glow|$shapeId|$grainId"
@@ -155,6 +194,15 @@ data class BrushPreset(
         put("bleed", bleed.toDouble())
         put("bleedSpread", bleedSpread.toDouble())
         put("bleedPaint", bleedPaint.toDouble())
+        put("realPaint", realPaint)
+        put("drag", drag.toDouble())
+        put("dryout", dryout.toDouble())
+        put("bristles", bristles.toDouble())
+        put("sampleAll", sampleAll)
+        put("pigment", pigment)
+        put("taperOut", taperOut.toDouble())
+        put("variety", variety.toDouble())
+        put("roughEdges", roughEdges.toDouble())
     }
 
     companion object {
@@ -211,8 +259,20 @@ data class BrushPreset(
             blend = o.optString("blend", base.blend),
             bleed = o.f("bleed", base.bleed).coerceIn(0f, 1f),
             bleedSpread = o.f("bleedSpread", base.bleedSpread).coerceIn(0f, 1f),
-            bleedPaint = o.f("bleedPaint", base.bleedPaint).coerceIn(0f, 1f)
+            bleedPaint = o.f("bleedPaint", base.bleedPaint).coerceIn(0f, 1f),
+            realPaint = o.optBoolean("realPaint", base.realPaint),
+            drag = o.f("drag", base.drag).coerceIn(0f, 1f),
+            dryout = o.f("dryout", base.dryout).coerceIn(0f, 1f),
+            bristles = o.f("bristles", base.bristles).coerceIn(0f, 1f),
+            sampleAll = o.optBoolean("sampleAll", base.sampleAll),
+            pigment = o.optBoolean("pigment", base.pigment),
+            taperOut = o.f("taperOut", base.taperOut).coerceIn(0f, 1f),
+            variety = o.f("variety", base.variety).coerceIn(0f, 1f),
+            roughEdges = o.f("roughEdges", base.roughEdges).coerceIn(0f, 1f)
         )
+
+        /** Groups whose brushes are drawing instruments: exact, no variety. */
+        val PEN_GROUPS = setOf("Inking", "Calligraphy")
 
         private fun JSONObject.f(key: String, def: Float): Float = optDouble(key, def.toDouble()).toFloat()
 
@@ -350,7 +410,8 @@ object BrushLibrary {
             id = "oil-paint", group = "Painting", name = "Oil Paint", size = 40f, hardness = 0.6f, flow = 0.9f,
             spacing = 0.06f, smoothing = 0.2f, grain = 0.2f, jitter = 0.05f,
             pressureSize = 0.6f, pressureOpacity = 0.3f, tiltSize = 0.25f,
-            wetMix = 0.45f, rotationMode = 1
+            wetMix = 0.45f, rotationMode = 1,
+            realPaint = true, drag = 0.6f, dryout = 0.35f, bristles = 0.45f, pigment = true
         ),
         BrushPreset(
             id = "marker", group = "Inking", name = "Marker", size = 26f, hardness = 0.8f, flow = 0.7f,
@@ -453,27 +514,32 @@ object BrushLibrary {
         // ---------------------------------------------------- painting
         BrushPreset(
             id = "round-brush", group = "Painting", name = "Round Brush", size = 40f, hardness = 0.7f, flow = 0.9f,
-            spacing = 0.05f, smoothing = 0.3f, pressureSize = 0.7f, pressureOpacity = 0.3f, wetMix = 0.2f
+            spacing = 0.05f, smoothing = 0.3f, pressureSize = 0.7f, pressureOpacity = 0.3f, wetMix = 0.2f,
+            realPaint = true, drag = 0.5f, dryout = 0.15f, bristles = 0.2f
         ),
         BrushPreset(
             id = "flat-brush", group = "Painting", name = "Flat Brush", size = 60f, hardness = 0.8f, flow = 0.85f,
             spacing = 0.04f, smoothing = 0.3f, shapeId = "yume-bristle", rotationMode = 1, rotation = 90f,
-            pressureSize = 0.5f, pressureOpacity = 0.3f, wetMix = 0.3f
+            pressureSize = 0.5f, pressureOpacity = 0.3f, wetMix = 0.3f,
+            realPaint = true, drag = 0.6f, dryout = 0.3f, bristles = 0.3f
         ),
         BrushPreset(
             id = "gouache", group = "Painting", name = "Gouache", size = 45f, hardness = 0.65f, flow = 0.95f,
             spacing = 0.05f, smoothing = 0.3f, grain = 0.15f, grainId = "yume-paper", pressureSize = 0.6f,
-            pressureOpacity = 0.2f, wetMix = 0.25f
+            pressureOpacity = 0.2f, wetMix = 0.25f,
+            realPaint = true, drag = 0.4f, dryout = 0.2f
         ),
         BrushPreset(
             id = "acrylic", group = "Painting", name = "Acrylic", size = 55f, hardness = 0.75f, flow = 0.9f,
             spacing = 0.04f, smoothing = 0.25f, grain = 0.4f, grainId = "yume-canvas", shapeId = "yume-bristle",
-            rotationMode = 1, rotation = 90f, pressureSize = 0.5f, pressureOpacity = 0.3f, wetMix = 0.35f
+            rotationMode = 1, rotation = 90f, pressureSize = 0.5f, pressureOpacity = 0.3f, wetMix = 0.35f,
+            realPaint = true, drag = 0.5f, dryout = 0.35f, bristles = 0.3f
         ),
         BrushPreset(
             id = "impasto", group = "Painting", name = "Impasto", size = 50f, hardness = 0.5f, flow = 0.95f,
             spacing = 0.05f, smoothing = 0.2f, grain = 0.35f, grainId = "yume-canvas", jitter = 0.05f,
-            rotationMode = 1, pressureSize = 0.5f, pressureOpacity = 0.2f, wetMix = 0.5f
+            rotationMode = 1, pressureSize = 0.5f, pressureOpacity = 0.2f, wetMix = 0.5f,
+            realPaint = true, drag = 0.75f, dryout = 0.2f, bristles = 0.35f, pigment = true
         ),
         BrushPreset(
             id = "watercolor-round", group = "Painting", name = "Watercolor Round", size = 40f, hardness = 0.35f,
@@ -483,6 +549,45 @@ object BrushLibrary {
         BrushPreset(
             id = "wet-glaze", group = "Painting", name = "Wet Glaze", size = 120f, hardness = 0.1f, flow = 0.08f,
             spacing = 0.03f, smoothing = 0.4f, pressureSize = 0.4f, pressureOpacity = 0.8f, wetMix = 0.5f
+        ),
+        // ---------------------------------------------------- real paint
+        BrushPreset(
+            id = "rp-oil-round", group = "Real Paint", name = "Wet Oil Round", size = 50f, hardness = 0.6f,
+            flow = 1f, spacing = 0.04f, smoothing = 0.3f, pressureSize = 0.6f, pressureOpacity = 0.35f,
+            tiltSize = 0.3f, rotationMode = 1,
+            realPaint = true, wetMix = 0.5f, drag = 0.6f, dryout = 0.3f, bristles = 0.35f, pigment = true
+        ),
+        BrushPreset(
+            id = "rp-oil-flat", group = "Real Paint", name = "Wet Oil Flat", size = 70f, hardness = 0.8f,
+            flow = 1f, spacing = 0.04f, smoothing = 0.3f, shapeId = "yume-bristle", rotationMode = 1,
+            rotation = 90f, pressureSize = 0.4f, pressureOpacity = 0.3f, tiltSize = 0.3f,
+            realPaint = true, wetMix = 0.45f, drag = 0.7f, dryout = 0.35f, bristles = 0.3f, pigment = true
+        ),
+        BrushPreset(
+            id = "rp-dry", group = "Real Paint", name = "Dry Brush", size = 60f, hardness = 0.7f, flow = 1f,
+            spacing = 0.04f, smoothing = 0.3f, rotationMode = 1, pressureSize = 0.4f, pressureOpacity = 0.4f,
+            realPaint = true, wetMix = 0.15f, drag = 0.3f, dryout = 0.6f, bristles = 0.8f
+        ),
+        BrushPreset(
+            id = "rp-knife", group = "Real Paint", name = "Wet Knife", size = 56f, hardness = 1f, flow = 1f,
+            spacing = 0.03f, smoothing = 0.4f, rotationMode = 1, pressureSize = 0.25f, pressureOpacity = 0.15f,
+            realPaint = true, wetMix = 0.7f, drag = 0.92f, pigment = true
+        ),
+        BrushPreset(
+            id = "rp-glaze", group = "Real Paint", name = "Wet Glaze", size = 90f, hardness = 0.3f, flow = 0.35f,
+            spacing = 0.04f, smoothing = 0.4f, pressureSize = 0.4f, pressureOpacity = 0.7f,
+            realPaint = true, wetMix = 0.35f, drag = 0.45f, pigment = true
+        ),
+        BrushPreset(
+            id = "rp-blender-bristle", group = "Real Paint", name = "Bristle Blender", size = 60f,
+            hardness = 0.6f, flow = 0.9f, spacing = 0.04f, smoothing = 0.35f, rotationMode = 1,
+            pressureSize = 0.5f, pressureOpacity = 0.5f,
+            realPaint = true, wetMix = 1f, drag = 0.7f, bristles = 0.45f
+        ),
+        BrushPreset(
+            id = "rp-smear", group = "Real Paint", name = "Wet Smear", category = BrushCategory.Smudge,
+            size = 60f, hardness = 0.5f, flow = 0.8f, spacing = 0.04f, smoothing = 0.4f,
+            pressureSize = 0.5f, pressureOpacity = 0.6f, realPaint = true, drag = 0.8f
         ),
         // ---------------------------------------------------- airbrushing
         BrushPreset(
@@ -601,7 +706,8 @@ object BrushLibrary {
         BrushPreset(
             id = "blend-soft", group = "Blending", name = "Soft Blender", category = BrushCategory.Smudge,
             size = 80f, hardness = 0.2f, flow = 0.6f, spacing = 0.03f, smoothing = 0.5f, smudgeAmount = 0.5f,
-            pressureSize = 0.5f, pressureOpacity = 0.5f
+            pressureSize = 0.5f, pressureOpacity = 0.5f,
+            realPaint = true, drag = 0.55f
         ),
         BrushPreset(
             id = "blend-textured", group = "Blending", name = "Textured Blender", category = BrushCategory.Smudge,
@@ -666,27 +772,32 @@ object BrushLibrary {
         BrushPreset(
             id = "acr-round", group = "Acrylic", name = "Round Acrylic", size = 34f, hardness = 0.7f, flow = 0.85f,
             spacing = 0.06f, smoothing = 0.3f, grain = 0.3f, pressureSize = 0.6f, pressureOpacity = 0.35f,
-            tiltSize = 0.3f, wetMix = 0.35f, opacityJitter = 0.1f, lumJitter = 0.03f
+            tiltSize = 0.3f, wetMix = 0.35f, opacityJitter = 0.1f, lumJitter = 0.03f,
+            realPaint = true, drag = 0.5f, dryout = 0.25f, bristles = 0.3f
         ),
         BrushPreset(
             id = "acr-flat", group = "Acrylic", name = "Flat Acrylic", size = 44f, hardness = 0.75f, flow = 0.9f,
             spacing = 0.05f, smoothing = 0.3f, grain = 0.35f, pressureSize = 0.4f, pressureOpacity = 0.3f,
-            tiltSize = 0.4f, wetMix = 0.25f, rotationMode = 1, sizeJitter = 0.1f
+            tiltSize = 0.4f, wetMix = 0.25f, rotationMode = 1, sizeJitter = 0.1f,
+            realPaint = true, drag = 0.55f, dryout = 0.3f, bristles = 0.55f
         ),
         BrushPreset(
             id = "acr-dry", group = "Acrylic", name = "Dry Brush Acrylic", size = 50f, hardness = 0.6f, flow = 0.7f,
             spacing = 0.05f, smoothing = 0.25f, grain = 0.9f, grainId = "yume-canvas", jitter = 0.03f,
-            pressureSize = 0.5f, pressureOpacity = 0.5f, velocityOpacity = -0.4f
+            pressureSize = 0.5f, pressureOpacity = 0.5f, velocityOpacity = -0.4f,
+            realPaint = true, wetMix = 0.1f, drag = 0.3f, dryout = 0.8f, bristles = 0.7f
         ),
         BrushPreset(
             id = "acr-thick", group = "Acrylic", name = "Thick Acrylic", size = 40f, hardness = 0.8f, flow = 1f,
             spacing = 0.05f, smoothing = 0.25f, grain = 0.25f, pressureSize = 0.5f, pressureOpacity = 0.2f,
-            wetMix = 0.5f
+            wetMix = 0.5f,
+            realPaint = true, drag = 0.7f, dryout = 0.15f, bristles = 0.25f
         ),
         BrushPreset(
             id = "acr-knife", group = "Acrylic", name = "Palette Knife", size = 46f, hardness = 1f, flow = 1f,
             spacing = 0.04f, smoothing = 0.35f, grain = 0.15f, pressureSize = 0.3f, pressureOpacity = 0.1f,
-            wetMix = 0.6f, rotationMode = 1
+            wetMix = 0.6f, rotationMode = 1,
+            realPaint = true, drag = 0.9f
         ),
         BrushPreset(
             id = "acr-variance", group = "Acrylic", name = "Colour Variance", size = 36f, hardness = 0.7f, flow = 0.85f,
@@ -696,11 +807,13 @@ object BrushLibrary {
         BrushPreset(
             id = "acr-blender", group = "Acrylic", name = "Acrylic Blender", category = BrushCategory.Smudge,
             size = 45f, hardness = 0.55f, flow = 0.7f, spacing = 0.04f, smoothing = 0.4f, grain = 0.4f,
-            smudgeAmount = 0.6f, pressureSize = 0.5f, pressureOpacity = 0.5f
+            smudgeAmount = 0.6f, pressureSize = 0.5f, pressureOpacity = 0.5f,
+            realPaint = true, drag = 0.6f
         ),
         BrushPreset(
             id = "gouache-opaque", group = "Painting", name = "Opaque Gouache", size = 38f, hardness = 0.8f, flow = 0.95f,
-            spacing = 0.05f, smoothing = 0.3f, grain = 0.15f, pressureSize = 0.5f, pressureOpacity = 0.25f, wetMix = 0.2f
+            spacing = 0.05f, smoothing = 0.3f, grain = 0.15f, pressureSize = 0.5f, pressureOpacity = 0.25f, wetMix = 0.2f,
+            realPaint = true, drag = 0.4f, dryout = 0.15f
         ),
 
         // ---- Drawing media
@@ -772,7 +885,31 @@ object BrushLibrary {
             spacing = 0.15f, smoothing = 0.3f, jitter = 0.6f, pressureSize = 0.5f, pressureOpacity = 0.3f,
             rotationMode = 1, angleJitter = 20f, sprayCount = 4, sprayParticle = 0.12f, lumJitter = 0.15f
         )
-    )
+    ).map(::natural)
+
+    /**
+     * Every brush that is not a drawing instrument behaves like a real one: it
+     * lifts off in a taper and no two strokes are identical. Painting media
+     * vary more than dry media.
+     */
+    private fun natural(p: BrushPreset): BrushPreset {
+        if (p.penLike) return p
+        val paint = p.realPaint || p.group in setOf("Painting", "Real Paint", "Acrylic", "Watercolour")
+        // Ragged edges on real-paint brushes: bristle brushes most, the
+        // others a little; blenders and knives keep a clean edge.
+        val hairy = p.shapeId == "yume-bristle" || p.bristles > 0f
+        val rough = when {
+            !p.realPaint || p.category != BrushCategory.Brush -> 0f
+            p.id.contains("knife") -> 0f
+            hairy -> 0.6f
+            else -> 0.35f
+        }
+        return p.copy(
+            taperOut = if (p.category == BrushCategory.Smudge) 0.5f else 0.8f,
+            variety = if (paint) 0.7f else 0.4f,
+            roughEdges = rough
+        )
+    }
 
     fun preset(id: String): BrushPreset = defaults.firstOrNull { it.id == id } ?: defaults.first()
 
@@ -781,7 +918,7 @@ object BrushLibrary {
 
     /** Library groups in display order. */
     val groupOrder = listOf(
-        "Sketching", "Inking", "Calligraphy", "Painting", "Watercolour", "Acrylic", "Airbrushing", "Textures", "Elements",
+        "Sketching", "Inking", "Calligraphy", "Painting", "Real Paint", "Watercolour", "Acrylic", "Airbrushing", "Textures", "Elements",
         "Erasers", "Blending", "Imported", "Custom"
     )
 

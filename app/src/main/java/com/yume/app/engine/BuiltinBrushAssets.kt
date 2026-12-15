@@ -19,7 +19,8 @@ import kotlin.random.Random
  * (deterministically) and stored like imported assets, under fixed ids.
  */
 object BuiltinBrushAssets {
-    private const val VERSION = 1
+    // 2: the bristle tip became a dense row of hair streaks.
+    private const val VERSION = 2
 
     fun ensure(root: File) {
         val marker = File(root, "brush_builtin_v$VERSION")
@@ -79,15 +80,23 @@ object BuiltinBrushAssets {
             }
             out.add("yume-splatter" to b)
         }
-        // Bristle: a row of soft hair tips across the stamp.
+        // Bristle: a loaded flat brush seen end-on, a dense row of hairs across
+        // the stamp. Each hair is a soft streak along y, the direction the
+        // brush travels (the presets turn the tip 90 degrees), and they overlap
+        // so the stroke lays solid paint; the texture comes from the hairs'
+        // uneven load (StrokePainter / PaintMixer), not from gaps in the tip.
+        // Hairs at the two ends are shorter and thinner, for a ragged edge.
         canvasOf().let { (b, c) ->
             val rnd = Random(37)
-            val n = 18
+            val n = 46
             for (i in 0 until n) {
-                val x = R * (0.06f + 0.88f * i / (n - 1)) + (rnd.nextFloat() - 0.5f) * 6f
-                val y = R / 2f + (rnd.nextFloat() - 0.5f) * R * 0.14f
-                val r = R * (0.02f + rnd.nextFloat() * 0.025f)
-                c.drawCircle(x, y, r, white(150 + rnd.nextInt(105)))
+                val t = i / (n - 1f)
+                val end = 1f - 0.55f * (2f * kotlin.math.abs(t - 0.5f)).let { it * it * it }
+                val x = R * (0.05f + 0.9f * t) + (rnd.nextFloat() - 0.5f) * 4f
+                val y = R / 2f + (rnd.nextFloat() - 0.5f) * R * 0.06f
+                val r = R * (0.016f + rnd.nextFloat() * 0.016f) * end
+                val len = R * (0.13f + rnd.nextFloat() * 0.09f) * end
+                c.drawOval(RectF(x - r, y - len, x + r, y + len), white(205 + rnd.nextInt(51)))
             }
             out.add("yume-bristle" to b)
         }
