@@ -44,7 +44,7 @@ internal object Scene3DHarness {
         out.setLength(0)
         for ((name, part) in listOf<Pair<String, () -> Unit>>(
             "render" to { render() }, "figure" to { figure() }, "saved" to { saved() },
-            "touch" to { touch(dir, view) }, "lights" to { lights(dir, view) }, "document" to { document(view, pen) }, "look" to { look(dir) }
+            "touch" to { touch(dir, view) }, "lights" to { lights(dir, view) }, "document" to { document(view, pen) }, "look" to { look(dir) }, "drag" to { dragging(view) }
         )) try {
             part()
         } catch (t: Throwable) {
@@ -394,6 +394,33 @@ internal object Scene3DHarness {
         out.append("scene3d undo stays apart: stroke kept while 3D undoes ${pass(painted && sceneUndone)}, painting undo afterwards ${pass(!stroke() && e.scene3d.objects.size == n - 1)}\n")
     }
 
+    /** A hand dragged about, frame by frame as on the screen: how long each takes, and how large the picture gets to be. */
+    private fun dragging(view: (DrawingSession, Int, Int) -> Unit) {
+        for (lights in listOf(1, 3)) {
+            val d = Desk(view, 2000, 1500)
+            d.s.addSceneObject(Shape3D.Figure); d.s.setSceneEditing(true); d.run()
+            if (lights == 3) { d.s.addSceneLight(LightType.Spot); d.s.addSceneLight(LightType.Point); d.s.selectSceneObject(0); d.run() }
+            val h = d.handle(HandleKind.Part, Grab.HandR.ordinal)
+            d.s.scene3dOverlay()
+            d.down(h.x, h.y)
+            val times = ArrayList<Float>()
+            var solve = 0f
+            for (k in 1..90) {
+                val a = k * 0.07
+                val t = SystemClock.elapsedRealtimeNanos()
+                d.move(h.x - 120f * (1 - kotlin.math.cos(a)).toFloat(), h.y - 260f * kotlin.math.sin(a * 0.5).toFloat())
+                val m = SystemClock.elapsedRealtimeNanos()
+                d.s.scene3dOverlay()
+                val e = SystemClock.elapsedRealtimeNanos()
+                // (The size settles first.)
+                if (k > 30) { times.add((e - t) / 1e6f); solve += (m - t) / 1e6f }
+            }
+            d.up()
+            times.sort()
+            out.append("scene3d drag, $lights light${if (lights > 1) "s" else ""}: a frame takes %.1f ms, the slowest tenth %.1f ms (posing itself %.1f ms), drawn at ${d.s.sceneSpeed().second} px\n".format(times[times.size / 2], times[times.size * 9 / 10], solve / times.size))
+        }
+    }
+
     /** Pictures for a look, and how long they take. */
     private fun look(dir: File) {
         val base = Scene3D(yaw = 22f, pitch = 5f, distance = 4.6f, targetY = 0.9f, visible = true)
@@ -406,9 +433,11 @@ internal object Scene3DHarness {
         fun time(s: Scene3D, w: Int, h: Int, fine: Boolean): Long {
             // A little bent each time, as when posing: the figure is made anew.
             fun bent(k: Int) = s.copy(objects = s.objects.mapIndexed { i, o -> if (i == 0) o.copy(pose = Poses.named("Walk").also { it[Joint.ElbowL.at] += k }) else o })
-            repeat(3) { Scene3DRenderer.render(bent(it), w, h, fine = fine) }
+            val kept = Scene3DRenderer.Buffers()
+            val b = Scene3DRenderer.render(bent(0), w, h, fine = fine, buffers = kept)
+            repeat(3) { Scene3DRenderer.render(bent(it), w, h, fine = fine, reuse = b, buffers = kept) }
             val t = SystemClock.elapsedRealtimeNanos()
-            repeat(5) { Scene3DRenderer.render(bent(it + 5), w, h, fine = fine) }
+            repeat(5) { Scene3DRenderer.render(bent(it + 5), w, h, fine = fine, reuse = b, buffers = kept) }
             return (SystemClock.elapsedRealtimeNanos() - t) / 5_000_000
         }
         out.append("scene3d speed: posing at 900 px, one sun ${time(one, 900, 675, false)} ms, two figures and three lights ${time(many, 900, 675, false)} ms; " +

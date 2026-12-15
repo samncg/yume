@@ -114,6 +114,9 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
     val scene = state.scene3d
     val accent = YumeColors.accent.toArgb()
     LaunchedEffect(accent) { session.sceneAccent = accent }
+    // On a phone the panel covers the canvas: it steps aside to show what was added.
+    val compact = isCompact()
+    fun added() { if (compact) onClose() }
     PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         // The scene's own undo and redo, beside the title.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -129,10 +132,10 @@ fun Scene3DPanel(state: EditorUiState, session: DrawingSession, onClose: () -> U
         }
         PanelSection("Add", Icons.Rounded.Add) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (b in FigureBody.entries) AddTile("${b.label} figure", shapeIcon(Shape3D.Figure, b), Modifier.weight(1f)) { session.addSceneObject(Shape3D.Figure, b) }
+                for (b in FigureBody.entries) AddTile("${b.label} figure", shapeIcon(Shape3D.Figure, b), Modifier.weight(1f)) { session.addSceneObject(Shape3D.Figure, b); added() }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (s in Shape3D.entries) if (s != Shape3D.Figure) AddTile(s.label, shapeIcon(s), Modifier.weight(1f)) { session.addSceneObject(s) }
+                for (s in Shape3D.entries) if (s != Shape3D.Figure) AddTile(s.label, shapeIcon(s), Modifier.weight(1f)) { session.addSceneObject(s); added() }
             }
         }
         if (scene.objects.isNotEmpty()) {
@@ -327,14 +330,15 @@ private fun LightSettings(l: Light3D, brush: Int, change: ((Light3D) -> Light3D)
  * shows its quick settings above it.
  */
 @Composable
-internal fun Scene3DBar(state: EditorUiState, session: DrawingSession, onSettings: () -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier) {
+internal fun Scene3DBar(state: EditorUiState, session: DrawingSession, quick: Boolean, onSettings: () -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier) {
     val accent = YumeColors.accent.toArgb()
     LaunchedEffect(accent) { session.sceneAccent = accent }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         val figure = state.scene3d.objects.getOrNull(state.sceneSelected)?.takeIf { it.shape == Shape3D.Figure }
         val light = state.scene3d.lights.getOrNull(state.sceneLight)
         val part = state.scenePart
-        if (figure != null) {
+        // The open panel has these already.
+        if (quick && figure != null) {
             BarStrip {
                 val i = state.sceneSelected
                 if (part == null) {
@@ -346,7 +350,7 @@ internal fun Scene3DBar(state: EditorUiState, session: DrawingSession, onSetting
                     if (part == Grab.HandL || part == Grab.HandR) for (h in HandShape.entries) Chip(h.label, false) { session.updateSceneObject(i) { withHand(it, h, part) } }
                 }
             }
-        } else if (light != null) {
+        } else if (quick && light != null) {
             Box(Modifier.padding(bottom = 8.dp).widthIn(max = 340.dp).glass(corner = 20f, weight = GlassWeight.Heavy).blockCanvasTouches().padding(horizontal = 14.dp, vertical = 6.dp)) {
                 YumeSlider(light.strength, { v -> session.updateSceneLight(state.sceneLight) { it.copy(strength = v) } },
                     label = "${light.type.label} strength", valueLabel = "${(light.strength * 100).roundToInt()}%", min = 0f, max = Light3D.MAX_STRENGTH, resetTo = 1f)

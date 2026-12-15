@@ -43,6 +43,8 @@ internal class SceneEditor(
     private var downY = 0f
     private var ik: FigureIk? = null
     private var tapped = false
+    /** Where a dragged object was touched. */
+    private var held: V3? = null
     /** The sun's side of its ball: 1 towards the viewer; and whether the finger has gone past the rim. */
     private var sunSide = 1f
     private var pastRim = false
@@ -80,6 +82,7 @@ internal class SceneEditor(
         tapped = true
         dragging = false
         ik = null
+        held = null
         val h = handles()
         val on = pick(x, y)
         val hit = h.hit(x, y, on >= 0 && on == choice.obj)
@@ -210,9 +213,8 @@ internal class SceneEditor(
     private fun slide(o: Object3D, v: SceneView, x: Float, y: Float): Object3D {
         val base = V3(o.x, o.y, o.z)
         // Held by where it was touched, at that height: it does not jump.
-        val solid = SceneSolid.of(o)
-        val h = SceneRaster.hit(listOf(solid), v.cam.eye, v.ray(downX, downY))
-        val held = h?.let { v.cam.eye + v.ray(downX, downY) * it.second } ?: base
+        val held = held ?: (SceneRaster.hit(listOf(SceneSolid.of(o)), v.cam.eye, v.ray(downX, downY))
+            ?.let { v.cam.eye + v.ray(downX, downY) * it.second } ?: base).also { held = it }
         val a = v.ground(downX, downY, held.y)
         val b = v.ground(x, y, held.y)
         val slope = abs(v.ray(downX, downY).let { it.y / it.length() })

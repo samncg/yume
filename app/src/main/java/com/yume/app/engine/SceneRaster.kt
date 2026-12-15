@@ -70,6 +70,41 @@ internal class SceneCam(scene: Scene3D, val w: Int, val h: Int) {
     }
 }
 
+/**
+ * Big arrays kept from one picture to the next. A drag draws many pictures a
+ * second, and making a few megabytes anew for each costs more than drawing
+ * it. For one picture at a time: [done] when it is drawn.
+ */
+internal class SceneRoom {
+    private class Pool<T : Any>(val size: (T) -> Int, val make: (Int) -> T) {
+        val free = ArrayList<T>()
+        val used = ArrayList<T>()
+
+        fun take(n: Int): T {
+            val i = free.indexOfFirst { size(it) == n }
+            return (if (i >= 0) free.removeAt(i) else make(n)).also { used.add(it) }
+        }
+
+        fun done() { free.clear(); free.addAll(used); used.clear() }
+    }
+
+    private val floats = Pool({ it.size }, { FloatArray(it) })
+    private val ints = Pool({ it.size }, { IntArray(it) })
+    private val shorts = Pool({ it.size }, { ShortArray(it) })
+    val bands = java.util.concurrent.ConcurrentLinkedQueue<Any>()
+
+    /** An array of [n]; what is in it is left over from before. */
+    @Synchronized fun floats(n: Int): FloatArray = floats.take(n)
+    @Synchronized fun ints(n: Int): IntArray = ints.take(n)
+    @Synchronized fun shorts(n: Int): ShortArray = shorts.take(n)
+
+    /** An array of [n] zeros. */
+    fun zeros(n: Int): FloatArray = floats(n).also { java.util.Arrays.fill(it, 0f) }
+
+    /** The picture is drawn: its arrays are free for the next (those it did not need go). */
+    @Synchronized fun done() { floats.done(); ints.done(); shorts.done() }
+}
+
 /** One object ready to draw: its surface in the world, and its guide lines. */
 internal class SceneSolid(
     val pos: FloatArray, val nrm: FloatArray, val ao: FloatArray?, val idx: IntArray,
@@ -107,25 +142,28 @@ internal class SceneSolid(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<FigureBody, List<Float>>, FigureMesh.Posed>?) = size > 6
         }
 
-        private fun posed(o: Object3D): FigureMesh.Posed {
+        private fun posed(o: Object3D, room: SceneRoom?): FigureMesh.Posed {
             val pose = o.pose ?: FloatArray(Joint.POSE_SIZE)
             val key = o.body to pose.toList()
             synchronized(posed) { posed[key] }?.let { return it }
+            // In a drag: gone with the next frame.
+            if (room != null) return FigureMesh.of(o.body).deform(pose, room)
             val p = FigureMesh.of(o.body).deform(pose)
             synchronized(posed) { posed[key] = p }
             return p
         }
 
-        fun of(o: Object3D): SceneSolid {
+        /** [room]: for a picture of a moment, drawn at once. */
+        fun of(o: Object3D, room: SceneRoom? = null): SceneSolid {
             val m = matrix(o)
             val figure = if (o.shape == Shape3D.Figure) FigureMesh.of(o.body) else null
-            val skin = figure?.let { posed(o) }
+            val skin = figure?.let { posed(o, room) }
             val mesh = if (figure == null) Meshes.of(o.shape) else null
             val from = skin?.pos ?: mesh!!.pos
             val fromN = skin?.nrm ?: mesh!!.nrm
             val n = from.size / 3
-            val pos = FloatArray(from.size)
-            val nrm = FloatArray(from.size)
+            val pos = room?.floats(from.size) ?: FloatArray(from.size)
+            val nrm = room?.floats(from.size) ?: FloatArray(from.size)
             // Normals go through the inverse of the sizing.
             val k = if (figure != null) 1f else 0f
             val ix = if (k > 0f) 1f else 1f / (o.sx * o.sx)
@@ -158,7 +196,8 @@ internal class SceneRaster(
     private val scene: Scene3D, private val cam: SceneCam, private val solids: List<SceneSolid>,
     private val fine: Boolean, private val quick: Boolean,
     /** The object outlined in [accent], or -1. */
-    private val selected: Int, private val accent: Int
+    private val selected: Int, private val accent: Int,
+    private val room: SceneRoom = SceneRoom()
 ) {
     private val w = cam.w
     private val h = cam.h
@@ -190,7 +229,7 @@ internal class SceneRaster(
         }
     }
 
-    private val lamps: List<Lamp>
+    private val lamps: Array<Lamp>
     /** The ball round everything that casts a shadow. */
     private val middle: V3
     private val reach: Float
@@ -209,9 +248,9 @@ internal class SceneRaster(
         val maps = arrayOfNulls<ShadowMap>(lit.size)
         val res = if (quick) 512 else if (lit.size > 3) 1024 else 1536
         if (scene.shadows && solids.isNotEmpty()) Par.each(lit.size) { i ->
-            if (lit[i].shadows) maps[i] = ShadowMap(lit[i], solids, middle, reach, res)
+            if (lit[i].shadows) maps[i] = ShadowMap(lit[i], solids, middle, reach, res, room)
         }
-        lamps = lit.mapIndexed { i, l -> Lamp(l, maps[i]) }
+        lamps = Array(lit.size) { i -> Lamp(lit[i], maps[i]) }
     }
 
     /**
@@ -219,8 +258,15 @@ internal class SceneRaster(
      * from it. One view for most lights; six (a cube) for a bulb among the
      * objects.
      */
-    private class ShadowMap(val l: Light3D, solids: List<SceneSolid>, middle: V3, reach: Float, want: Int) {
-        class Face(val x: V3, val y: V3, val z: V3, val depth: FloatArray)
+    private class ShadowMap(val l: Light3D, solids: List<SceneSolid>, middle: V3, reach: Float, want: Int, private val room: SceneRoom) {
+        class Face(val x: V3, val y: V3, val z: V3, val depth: FloatArray) {
+            /**
+             * The nearest thing round each square of the map, for squares of
+             * 8 points, 16, 32 and so on: most places have nothing in the way,
+             * and one look here tells.
+             */
+            lateinit var tops: Array<FloatArray>
+        }
 
         val sun = l.type == LightType.Sun
         private val span = reach
@@ -251,30 +297,58 @@ internal class SceneRaster(
                 scale = res / 2f
                 faces = listOf(V3(1f, 0f, 0f), V3(-1f, 0f, 0f), V3(0f, 1f, 0f), V3(0f, -1f, 0f), V3(0f, 0f, 1f), V3(0f, 0f, -1f)).map { face(it) }
             }
-            Par.each(faces.size) { f -> for (s in solids) draw(faces[f], s) }
+            Par.each(faces.size) { f -> for (s in solids) draw(faces[f], s); tops(faces[f]) }
         }
 
         private fun face(z: V3): Face {
             val x = z.across()
-            return Face(x, z.cross(x), z, FloatArray(res * res))
+            return Face(x, z.cross(x), z, room.zeros(res * res))
+        }
+
+        private fun tops(f: Face) {
+            var from = f.depth
+            var wide = res
+            f.tops = Array(LEVELS) { level ->
+                val by = if (level == 0) 8 else 2
+                val n = (wide + by - 1) / by
+                val t = FloatArray(n * n)
+                for (y in 0 until wide) {
+                    val o = (y / by) * n
+                    for (x in 0 until wide) { val v = from[y * wide + x]; val i = o + x / by; if (v > t[i]) t[i] = v }
+                }
+                from = t
+                wide = n
+                // Each with its eight neighbours.
+                FloatArray(n * n) { i ->
+                    val x = i % n; val y = i / n
+                    var m = 0f
+                    for (yy in max(0, y - 1)..min(n - 1, y + 1)) for (xx in max(0, x - 1)..min(n - 1, x + 1)) m = max(m, t[yy * n + xx])
+                    m
+                }
+            }
         }
 
         private fun draw(f: Face, s: SceneSolid) {
             val n = s.pos.size / 3
-            val sx = FloatArray(n); val sy = FloatArray(n); val key = FloatArray(n)
+            val sx = room.floats(n); val sy = room.floats(n); val key = room.floats(n)
             val half = res / 2f
-            for (v in 0 until n) {
+            Par.ranges(n, 4000) { from, to -> for (v in from until to) {
                 val dx = s.pos[v * 3] - at.x; val dy = s.pos[v * 3 + 1] - at.y; val dz = s.pos[v * 3 + 2] - at.z
                 val z = dx * f.z.x + dy * f.z.y + dz * f.z.z
                 val k: Float
                 if (sun) { k = scale; key[v] = FAR - z } else {
-                    if (z < 0.02f) { key[v] = -1f; continue }
-                    key[v] = 1f / z
+                    key[v] = if (z < 0.02f) -1f else 1f / z
                     k = scale * key[v]
                 }
                 sx[v] = half + (dx * f.x.x + dy * f.x.y + dz * f.x.z) * k
                 sy[v] = half + (dx * f.y.x + dy * f.y.y + dz * f.y.z) * k
-            }
+            } }
+            // In strips, side by side.
+            val strips = if (s.idx.size < 6000) 1 else 6
+            Par.each(strips) { i -> strip(f, s, sx, sy, key, res * i / strips, res * (i + 1) / strips - 1) }
+        }
+
+        private fun strip(f: Face, s: SceneSolid, sx: FloatArray, sy: FloatArray, key: FloatArray, top: Int, end: Int) {
             val d = f.depth
             var t = 0
             while (t < s.idx.size) {
@@ -282,9 +356,11 @@ internal class SceneRaster(
                 t += 3
                 if (key[a] < 0f || key[b] < 0f || key[c] < 0f) continue
                 val xa = sx[a]; val ya = sy[a]; val xb = sx[b]; val yb = sy[b]; val xc = sx[c]; val yc = sy[c]
+                val low = min(ya, min(yb, yc)); val high = max(ya, max(yb, yc))
+                if (high < top || low > end + 1) continue
                 val area = (xb - xa) * (yc - ya) - (xc - xa) * (yb - ya)
                 if (abs(area) < 1e-7f) continue
-                val y0 = max(0, ceil(min(ya, min(yb, yc)) - 0.5f).toInt()); val y1 = min(res - 1, floor(max(ya, max(yb, yc)) - 0.5f).toInt())
+                val y0 = max(top, ceil(low - 0.5f).toInt()); val y1 = min(end, floor(high - 0.5f).toInt())
                 if (y0 > y1) continue
                 val x0 = max(0, ceil(min(xa, min(xb, xc)) - 0.5f).toInt()); val x1 = min(res - 1, floor(max(xa, max(xb, xc)) - 0.5f).toInt())
                 if (x0 > x1) continue
@@ -333,16 +409,23 @@ internal class SceneRaster(
             // How far in front the things in the way are sets how soft their shadow's edge is.
             val spread = (if (sun) size * min(span, 1.5f) else size / z * 0.5f) * scale
             val look = spread.coerceIn(1.2f, res * 0.08f)
+            // Nothing nearer anywhere round here?
+            var level = 0
+            while (level < LEVELS - 1 && (8 shl level) < look) level++
+            val side = 8 shl level
+            val top = f.tops[level][(v.toInt() / side) * ((res + side - 1) / side) + u.toInt() / side]
+            if (top <= 0f || z - bias <= (if (sun) FAR - top else 1f / top)) return 1f
             var blockers = 0
             var sum = 0f
-            for (i in 0 until LOOK) {
+            val each = if (quick) 3 else 1
+            for (i in 0 until LOOK step each) {
                 val q = depthAt(f, u + DISC[i * 2] * look, v + DISC[i * 2 + 1] * look)
                 if (q > 0f && z - bias > q) { blockers++; sum += q }
             }
             if (blockers == 0) return 1f
             val near = sum / blockers
             val blur = (if (sun) size * (z - near) * scale else size * (z - near) / near / z * scale).coerceIn(1.5f, res * 0.08f)
-            if (blockers == LOOK && blur < look * 0.5f) return 0f
+            if (blockers * each == LOOK && blur < look * 0.5f) return 0f
             val taps = if (quick) 12 else 40
             val slack = bias + blur * 0.3f * texel
             var hits = 0
@@ -364,6 +447,7 @@ internal class SceneRaster(
         companion object {
             const val FAR = 1000f
             const val LOOK = 24
+            const val LEVELS = 5
             /** Points spread evenly over a disc: first the ones to look with, then the ones to blur with. */
             val DISC: FloatArray = FloatArray((LOOK + 40) * 2).also { d ->
                 fun spiral(from: Int, n: Int) {
@@ -443,16 +527,36 @@ internal class SceneRaster(
     // ------------------------------------------------------------ drawing
 
     /** One object as the camera sees it. */
-    private class Seen(val s: SceneSolid, val view: FloatArray, val yMin: ShortArray, val yMax: ShortArray, val xMin: ShortArray, val xMax: ShortArray)
+    private class Seen(val s: SceneSolid, val view: FloatArray, val yMin: ShortArray, val yMax: ShortArray, val xMin: ShortArray, val xMax: ShortArray) {
+        /** The triangles each band has to draw, band after band. */
+        var tris = IntArray(0)
+        var start = IntArray(0)
+
+        fun sort(rows: Int, bands: Int, room: SceneRoom) {
+            start = IntArray(bands + 1)
+            val fill = IntArray(bands)
+            for (pass in 0..1) {
+                for (t in yMin.indices) {
+                    if (yMin[t] > yMax[t]) continue
+                    val a = max(0, (yMin[t] - MARGIN) / rows); val b = min(bands - 1, (yMax[t] + MARGIN) / rows)
+                    for (k in a..b) if (pass == 0) start[k + 1]++ else tris[fill[k]++] = t
+                }
+                if (pass == 0) {
+                    for (k in 0 until bands) { start[k + 1] += start[k]; fill[k] = start[k] }
+                    tris = if (start[bands] <= yMin.size) room.ints(yMin.size) else IntArray(start[bands])
+                }
+            }
+        }
+    }
 
     private val seen = ArrayList<Seen>()
 
     private fun look(s: SceneSolid): Seen {
         val n = s.pos.size / 3
-        val v = FloatArray(n * 3)
+        val v = room.floats(n * 3)
         Par.ranges(n, 4000) { a, b -> for (i in a until b) cam.view(s.pos[i * 3], s.pos[i * 3 + 1], s.pos[i * 3 + 2], v, i * 3) }
         val m = s.idx.size / 3
-        val y0 = ShortArray(m); val y1 = ShortArray(m); val x0 = ShortArray(m); val x1 = ShortArray(m)
+        val y0 = room.shorts(m); val y1 = room.shorts(m); val x0 = room.shorts(m); val x1 = room.shorts(m)
         val near = SceneCam.NEAR
         Par.ranges(m, 4000) { from, to ->
             for (t in from until to) {
@@ -485,35 +589,42 @@ internal class SceneRaster(
     private fun shadeGround() {
         if (!scene.shadows && lamps.all { it.l.type == LightType.Sun }) return
         if (cam.ey <= 0f || lamps.isEmpty()) return
-        val g = FloatArray(gw * gh * 4)
+        val g = room.zeros(gw * gh * 4)
         val sky = scene.ambient * SKY
         val edge = max(3f, reach * 5f)
+        // The coloured lamps' pools: their own light, besides the suns'.
+        var lampsLit = false
+        for (p in lamps) if (p.l.type != LightType.Sun && p.r + p.g + p.b > 0f) lampsLit = true
+        val mx = middle.x; val mz = middle.z
+        val right = cam.right; val up = cam.up; val ahead = cam.ahead
         Par.each(gh) { y ->
             val o = FloatArray(6)
+            // (No objects made in here: it runs for every point of the ground.)
+            val sy = (cam.cy - y * gs) / cam.focal
+            val rx = ahead.x + up.x * sy; val ry = ahead.y + up.y * sy; val rz = ahead.z + up.z * sy
             for (x in 0 until gw) {
-                val d = cam.ray((x * gs).toFloat(), (y * gs).toFloat())
-                if (d.y > -1e-4f) continue
-                val t = -cam.ey / d.y
-                val px = cam.ex + d.x * t; val pz = cam.ez + d.z * t
-                val off = sqrt((px - middle.x) * (px - middle.x) + (pz - middle.z) * (pz - middle.z)) / edge
-                if (off >= 1f) continue
-                val fade = 1f - off * off
+                val sx = (x * gs - cam.cx) / cam.focal
+                val dy = ry + right.y * sx
+                if (dy > -1e-4f) continue
+                val t = -cam.ey / dy
+                val px = cam.ex + (rx + right.x * sx) * t; val pz = cam.ez + (rz + right.z * sx) * t
+                val far = (px - mx) * (px - mx) + (pz - mz) * (pz - mz)
+                if (far >= edge * edge) continue
+                val fade = 1f - far / (edge * edge)
                 light(px, 0f, pz, 0f, 1f, 0f, o, true)
                 // Dark: how much of the light is missing. Coloured: the pool of a lamp that is not the sun.
                 val all = 0.3f * o[3] + 0.59f * o[4] + 0.11f * o[5] + sky
                 val got = 0.3f * o[0] + 0.59f * o[1] + 0.11f * o[2] + sky
                 val dark = if (all <= 1e-5f) 0f else (1f - got / all) * 0.62f * min(1f, all * 3f) * fade
-                var pr = 0f; var pg = 0f; var pb = 0f
-                for (p in lamps) if (p.l.type != LightType.Sun && p.r + p.g + p.b > 0f) { pr += p.r; pg += p.g; pb += p.b }
-                val pool = if (pr + pg + pb <= 0f) 0f else {
+                val pool = if (!lampsLit) 0f else {
                     // Only the lamps' own light: the sun's share taken out by lighting without it.
                     val lum = lampsOnly(px, pz, o)
                     (1f - exp(-lum * 0.5f)) * 0.34f * fade
                 }
                 val i = (y * gw + x) * 4
                 if (pool > 0.002f) {
-                    val mx = max(o[0], max(o[1], o[2])).coerceAtLeast(1e-5f)
-                    g[i] = srgb(o[0] / mx) * pool; g[i + 1] = srgb(o[1] / mx) * pool; g[i + 2] = srgb(o[2] / mx) * pool
+                    val most = max(o[0], max(o[1], o[2])).coerceAtLeast(1e-5f)
+                    g[i] = srgb(o[0] / most) * pool; g[i + 1] = srgb(o[1] / most) * pool; g[i + 2] = srgb(o[2] / most) * pool
                 }
                 // The shadow lies over the pool.
                 g[i] *= 1f - dark; g[i + 1] *= 1f - dark; g[i + 2] *= 1f - dark
@@ -535,7 +646,7 @@ internal class SceneRaster(
     }
 
     /** Working space of one band. */
-    private inner class Band(val rows: Int) {
+    private class Band(val w: Int, val rows: Int, val ss: Int) {
         val sw = w * ss
         val sh = (rows + 2 * MARGIN) * ss // some rows above and below, for outlines
         val depth = FloatArray(sw * sh)
@@ -557,38 +668,41 @@ internal class SceneRaster(
         shadeGround()
         val rows = if (fine) 32 else 24
         val bands = (h + rows - 1) / rows
-        val spare = java.util.concurrent.ConcurrentLinkedQueue<Band>()
+        for (s in seen) s.sort(rows, bands, room)
+        val spare = room.bands
+        (spare.peek() as? Band)?.let { if (it.w != w || it.rows != rows || it.ss != ss) spare.clear() }
         Par.each(bands) { k ->
-            val b = spare.poll() ?: Band(rows)
-            band(b, k * rows, min(h, (k + 1) * rows), px)
+            val b = spare.poll() as? Band ?: Band(w, rows, ss)
+            band(b, k, k * rows, min(h, (k + 1) * rows), px)
             spare.add(b)
         }
+        room.done()
     }
 
-    private fun band(b: Band, top: Int, end: Int, px: IntArray) {
+    private fun band(b: Band, k: Int, top: Int, end: Int, px: IntArray) {
         java.util.Arrays.fill(b.depth, 0f)
         java.util.Arrays.fill(b.obj, 0)
         java.util.Arrays.fill(b.line, 0)
         val y0 = top - MARGIN
         val y1 = end + MARGIN - 1
         var any = false
-        for ((oi, s) in seen.withIndex()) if (raster(b, s, oi + 1, y0, y1)) any = true
+        for ((oi, s) in seen.withIndex()) if (raster(b, s, k, oi + 1, y0, y1)) any = true
         if (any) for ((oi, s) in seen.withIndex()) if (s.s.lines.isNotEmpty()) guideLines(b, s.s, oi + 1, y0, y1)
         if (any) outlines(b)
         for (y in top until end) row(b, y, y - y0, px, any)
     }
 
     /** Which surface is nearest at every point of the band. True when there was one. */
-    private fun raster(b: Band, o: Seen, id: Int, y0: Int, y1: Int): Boolean {
+    private fun raster(b: Band, o: Seen, k: Int, id: Int, y0: Int, y1: Int): Boolean {
         val v = o.view
         val idx = o.s.idx
-        val m = idx.size / 3
         val sw = b.sw
         val inv = 1f / cam.focal
         val step = inv / ss
         var any = false
         val maxInv = 1f / SceneCam.NEAR
-        for (t in 0 until m) {
+        for (n in o.start[k] until o.start[k + 1]) {
+            val t = o.tris[n]
             val lo = o.yMin[t].toInt(); val hi = o.yMax[t].toInt()
             if (lo > y1 || hi < y0 || lo > hi) continue
             val a = idx[t * 3] * 3; val bb = idx[t * 3 + 1] * 3; val c = idx[t * 3 + 2] * 3

@@ -336,7 +336,7 @@ internal class FigureMesh private constructor(
         for (i in idx.indices) corner[fill[idx[i]]++] = i / 3
     }
 
-    /** Each vertex's neighbours. */
+    /** Each vertex's neighbours (where their three numbers start). */
     private val near: IntArray
     private val nearStart: IntArray
 
@@ -352,29 +352,46 @@ internal class FigureMesh private constructor(
         nearStart = IntArray(count + 1)
         for (v in 0 until count) nearStart[v + 1] = nearStart[v] + sets[v].size
         near = IntArray(nearStart[count])
-        for (v in 0 until count) for ((k, n) in sets[v].withIndex()) near[nearStart[v] + k] = n
-        val even = even(rest)
+        for (v in 0 until count) for ((k, n) in sets[v].withIndex()) near[nearStart[v] + k] = n * 3
+        val room = Room()
+        val even = even(rest, room)
+        normals(even, room.faces, room.nrm)
         detail = FloatArray(count * 3)
-        frames(even) { v, t, b, n ->
-            val dx = rest[v * 3] - even[v * 3]; val dy = rest[v * 3 + 1] - even[v * 3 + 1]; val dz = rest[v * 3 + 2] - even[v * 3 + 2]
-            detail[v * 3] = dx * t.x + dy * t.y + dz * t.z
-            detail[v * 3 + 1] = dx * b.x + dy * b.y + dz * b.z
-            detail[v * 3 + 2] = dx * n.x + dy * n.y + dz * n.z
+        val f = FloatArray(6)
+        for (v in 0 until count) {
+            frame(even, room.nrm, v, f)
+            val i = v * 3
+            val dx = rest[i] - even[i]; val dy = rest[i + 1] - even[i + 1]; val dz = rest[i + 2] - even[i + 2]
+            detail[i] = dx * f[0] + dy * f[1] + dz * f[2]
+            detail[i + 1] = dx * f[3] + dy * f[4] + dz * f[5]
+            detail[i + 2] = dx * room.nrm[i] + dy * room.nrm[i + 1] + dz * room.nrm[i + 2]
         }
     }
 
-    /** The skin with its small shapes evened out. */
-    private fun even(from: FloatArray): FloatArray {
+    /** Working space for [deform], kept by each thread that bends figures: a drag does it for every frame. */
+    private inner class Room {
+        val a = FloatArray(count * 3)
+        val b = FloatArray(count * 3)
+        val faces = FloatArray(idx.size)
+        val nrm = FloatArray(count * 3)
+    }
+
+    /** The skin with its small shapes evened out (in one of [room]'s arrays). */
+    private fun even(from: FloatArray, room: Room): FloatArray {
         var a = from
         for (r in 0 until EVEN) {
-            val q = FloatArray(count * 3)
-            Par.ranges(count, 2000) { lo, hi ->
+            val p = a
+            val q = if (a === room.a) room.b else room.a
+            Par.ranges(count, 1500) { lo, hi ->
+                val near = near
+                val start = nearStart
                 for (v in lo until hi) {
                     var x = 0f; var y = 0f; var z = 0f
-                    val s = nearStart[v]; val e = nearStart[v + 1]
-                    for (k in s until e) { val n = near[k] * 3; x += a[n]; y += a[n + 1]; z += a[n + 2] }
+                    val s = start[v]; val e = start[v + 1]
+                    for (k in s until e) { val n = near[k]; x += p[n]; y += p[n + 1]; z += p[n + 2] }
                     val i = 0.8f / (e - s)
-                    q[v * 3] = a[v * 3] * 0.2f + x * i; q[v * 3 + 1] = a[v * 3 + 1] * 0.2f + y * i; q[v * 3 + 2] = a[v * 3 + 2] * 0.2f + z * i
+                    val o = v * 3
+                    q[o] = p[o] * 0.2f + x * i; q[o + 1] = p[o + 1] * 0.2f + y * i; q[o + 2] = p[o + 2] * 0.2f + z * i
                 }
             }
             a = q
@@ -382,24 +399,29 @@ internal class FigureMesh private constructor(
         return a
     }
 
-    private inline fun frames(pos: FloatArray, crossinline use: (Int, V3, V3, V3) -> Unit) {
-        val nrm = normals(pos)
-        Par.ranges(count, 1500) { lo, hi ->
-            for (v in lo until hi) {
-                val n = V3(nrm[v * 3], nrm[v * 3 + 1], nrm[v * 3 + 2])
-                // Along the skin, towards a neighbour.
-                val a = near[nearStart[v]] * 3
-                val t = V3(pos[a] - pos[v * 3], pos[a + 1] - pos[v * 3 + 1], pos[a + 2] - pos[v * 3 + 2]).without(n).unit()
-                use(v, t, n.cross(t), n)
-            }
-        }
+    /** Two directions along the skin at vertex [v]: towards a neighbour, and across that (into [f]). */
+    private fun frame(pos: FloatArray, nrm: FloatArray, v: Int, f: FloatArray) {
+        val i = v * 3
+        val a = near[nearStart[v]]
+        val nx = nrm[i]; val ny = nrm[i + 1]; val nz = nrm[i + 2]
+        var x = pos[a] - pos[i]; var y = pos[a + 1] - pos[i + 1]; var z = pos[a + 2] - pos[i + 2]
+        val d = x * nx + y * ny + z * nz
+        x -= nx * d; y -= ny * d; z -= nz * d
+        val l = 1f / sqrt(x * x + y * y + z * z).coerceAtLeast(1e-12f)
+        x *= l; y *= l; z *= l
+        f[0] = x; f[1] = y; f[2] = z
+        f[3] = ny * z - nz * y; f[4] = nz * x - nx * z; f[5] = nx * y - ny * x
     }
 
-    fun deform(pose: FloatArray): Posed {
+    private val rooms = ThreadLocal<Room>()
+
+    /** The skin bent to [pose], in arrays of its own or, for a picture of a moment, in [from]'s. */
+    fun deform(pose: FloatArray, from: SceneRoom? = null): Posed {
         val dq = FigureRig.skinning(pose.copyOf(Joint.POSE_SIZE), body)
-        val pos = FloatArray(count * 3)
-        Par.ranges(count, 1500) { from, to ->
-            for (v in from until to) {
+        fun array(n: Int) = from?.floats(n) ?: FloatArray(n)
+        val pos = array(count * 3)
+        Par.ranges(count, 1500) { lo, hi ->
+            for (v in lo until hi) {
                 val b0 = boneAt[v * 4] * 8
                 val x0 = dq[b0]; val y0 = dq[b0 + 1]; val z0 = dq[b0 + 2]; val w0 = dq[b0 + 3]
                 var rx = 0f; var ry = 0f; var rz = 0f; var rw = 0f
@@ -425,15 +447,23 @@ internal class FigureMesh private constructor(
             }
         }
         // Bending crumples the skin a little: even it out, then put the body's own shapes back on.
-        val even = even(pos)
-        frames(even) { v, t, b, n ->
-            val x = detail[v * 3]; val y = detail[v * 3 + 1]; val z = detail[v * 3 + 2]
-            pos[v * 3] = even[v * 3] + t.x * x + b.x * y + n.x * z
-            pos[v * 3 + 1] = even[v * 3 + 1] + t.y * x + b.y * y + n.y * z
-            pos[v * 3 + 2] = even[v * 3 + 2] + t.z * x + b.z * y + n.z * z
+        val room = rooms.get() ?: Room().also { rooms.set(it) }
+        val even = even(pos, room)
+        normals(even, room.faces, room.nrm)
+        Par.ranges(count, 1500) { lo, hi ->
+            val f = FloatArray(6)
+            for (v in lo until hi) {
+                frame(even, room.nrm, v, f)
+                val i = v * 3
+                val x = detail[i]; val y = detail[i + 1]; val z = detail[i + 2]
+                pos[i] = even[i] + f[0] * x + f[3] * y + room.nrm[i] * z
+                pos[i + 1] = even[i + 1] + f[1] * x + f[4] * y + room.nrm[i + 1] * z
+                pos[i + 2] = even[i + 2] + f[2] * x + f[5] * y + room.nrm[i + 2] * z
+            }
         }
-        val nrm = normals(pos)
-        val lines = FloatArray(guideCount * 6)
+        val nrm = array(count * 3)
+        normals(pos, room.faces, nrm)
+        val lines = array(guideCount * 6)
         for (i in 0 until guideCount * 2) {
             val g = guideSegs[i]
             val a = guideA[g] * 3; val b = guideB[g] * 3; val t = guideT[g]
@@ -442,9 +472,9 @@ internal class FigureMesh private constructor(
         return Posed(pos, nrm, lines)
     }
 
-    private fun normals(pos: FloatArray): FloatArray {
+    /** Each vertex's direction outwards into [nrm]; [fn] has room for one of each triangle. */
+    private fun normals(pos: FloatArray, fn: FloatArray, nrm: FloatArray) {
         val faces = idx.size / 3
-        val fn = FloatArray(faces * 3)
         Par.ranges(faces, 3000) { from, to ->
             for (t in from until to) {
                 val a = idx[t * 3] * 3; val b = idx[t * 3 + 1] * 3; val c = idx[t * 3 + 2] * 3
@@ -453,7 +483,6 @@ internal class FigureMesh private constructor(
                 fn[t * 3] = uy * vz - uz * vy; fn[t * 3 + 1] = uz * vx - ux * vz; fn[t * 3 + 2] = ux * vy - uy * vx
             }
         }
-        val nrm = FloatArray(count * 3)
         Par.ranges(count, 2000) { from, to ->
             for (v in from until to) {
                 var x = 0f; var y = 0f; var z = 0f
@@ -462,7 +491,6 @@ internal class FigureMesh private constructor(
                 nrm[v * 3] = x * l; nrm[v * 3 + 1] = y * l; nrm[v * 3 + 2] = z * l
             }
         }
-        return nrm
     }
 
     companion object {

@@ -778,10 +778,11 @@ fun EditorScreen(
             )
         }
 
-        if (scene3DOn && !state.transforming && state.chromeVisible && state.scene3d.visible) {
+        // (On a phone an open panel covers that part of the screen.)
+        if (scene3DOn && !state.transforming && state.chromeVisible && state.scene3d.visible && !(isCompact() && panel != null)) {
             val low = isCompact()
             Scene3DBar(
-                state, session,
+                state, session, quick = panel != PanelId.Scene3D,
                 onSettings = { showPanel(if (panel == PanelId.Scene3D) null else PanelId.Scene3D) },
                 onDone = {
                     scene3DOn = false

@@ -234,6 +234,8 @@ class DrawingSession(
     /** The 3D scene is being worked on: one-finger touches act on it. */
     @Volatile var sceneEditing = false
         private set
+    /** One-finger touches go to the 3D scene. */
+    val sceneTouch: Boolean get() = sceneEditing && engine.scene3d.visible
     @Volatile var sceneAccent: Int = 0xFF6FA8E8.toInt()
     /** Screen pixels per dp, for the size of the handles. */
     internal var sceneDp = android.content.res.Resources.getSystem().displayMetrics.density
@@ -1109,8 +1111,8 @@ class DrawingSession(
                     inserting -> insertDown(event.x, event.y, doc[0], doc[1])
                     // Background removal: marks to keep or remove.
                     cuttingOut -> cutOutDown(doc[0], doc[1])
-                    // The 3D panel is open: one finger orbits, moves or poses.
-                    sceneEditing && engine.scene3d.visible -> { sceneEditor.down(event.x, event.y); requestState() }
+                    // Working on the 3D scene: one finger looks round, moves, poses or aims.
+                    sceneTouch -> { sceneEditor.down(event.x, event.y); requestState() }
                     tryHandleDrag(doc[0], doc[1]) -> Unit
                     tryGuideDrag(doc[0], doc[1]) -> Unit
                     tool == Tool.Selection -> beginSelectionOrMove(doc[0], doc[1])
@@ -4527,6 +4529,8 @@ class DrawingSession(
     fun setSceneEditing(on: Boolean) = post {
         sceneEditing = on
         if (!on) sceneEditor.choice = SceneChoice()
+        // The figures are read and made ready before the first is added.
+        else Thread { runCatching { for (b in FigureBody.entries) FigureMesh.of(b).deform(FloatArray(Joint.POSE_SIZE)) } }.start()
         requestState()
     }
 

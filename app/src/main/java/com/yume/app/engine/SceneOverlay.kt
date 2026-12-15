@@ -18,7 +18,11 @@ internal class SceneOverlay(private val wake: () -> Unit) {
 
     private var quick: Picture? = null
     private val quickBuffers = Scene3DRenderer.Buffers()
-    private var long = 900
+    /** Which of [SIZES] a drag is drawn at, and for how many frames it could have been larger, or was late. */
+    private var size = 3
+    private var spareTime = 0
+    private var late = 0
+    private val long: Int get() = SIZES[size]
 
     @Volatile private var fine: Picture? = null
     @Volatile private var wanted: Key? = null
@@ -57,12 +61,13 @@ internal class SceneOverlay(private val wake: () -> Unit) {
             .getOrNull() ?: return quick?.bitmap
         quick = Picture(key, bmp)
         quickMs = (System.nanoTime() - t) / 1e6f
-        // As large as keeps up.
-        if (moving) long = when {
-            quickMs > 20f -> (long * 0.88f).toInt()
-            quickMs < 11f -> (long * 1.06f).toInt()
-            else -> long
-        }.coerceIn(QUICK_MIN, QUICK_MAX)
+        // As large as keeps up with the finger. (It changes seldom: each size needs memory of its own.)
+        if (moving) {
+            late = if (quickMs > 21f) late + 1 else 0
+            spareTime = if (quickMs < 12f) spareTime + 1 else 0
+            if (late >= 3 && size > 0) { size--; late = 0 }
+            if (spareTime >= 12 && size < SIZES.size - 1) { size++; spareTime = 0 }
+        }
         return bmp
     }
 
@@ -88,8 +93,7 @@ internal class SceneOverlay(private val wake: () -> Unit) {
 
     companion object {
         private const val FINE_PX = 1900
-        private const val QUICK_MIN = 420
-        private const val QUICK_MAX = 1200
+        private val SIZES = intArrayOf(480, 580, 700, 850, 1000, 1200)
         private const val SETTLE_MS = 70L
         private val WORKER by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "yume-3d-full").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } } }
     }

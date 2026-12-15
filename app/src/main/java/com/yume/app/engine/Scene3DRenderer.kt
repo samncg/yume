@@ -20,6 +20,7 @@ object Scene3DRenderer {
     /** The finished picture's pixels, kept between renders of one size (the canvas overlay is drawn often). */
     class Buffers {
         internal var px = IntArray(0)
+        internal val room = SceneRoom()
     }
 
     /**
@@ -39,7 +40,8 @@ object Scene3DRenderer {
         if (buffers.px.size != w * h) buffers.px = IntArray(w * h)
         val px = buffers.px
         bmp.getPixels(px, 0, w, 0, 0, w, h)
-        SceneRaster(scene, cam, scene.objects.map { SceneSolid.of(it) }, fine, !fine, selected, accent).draw(px)
+        val solids = scene.objects.map { SceneSolid.of(it, if (fine) null else buffers.room) }
+        SceneRaster(scene, cam, solids, fine, !fine, selected, accent, buffers.room).draw(px)
         bmp.setPixels(px, 0, w, 0, 0, w, h)
         return bmp
     }
