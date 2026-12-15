@@ -107,7 +107,7 @@ data class BrushPreset(
     val realPaint: Boolean = false,
     /** Real paint: how long picked-up paint is carried along (0..1). */
     val drag: Float = 0.5f,
-    /** Real paint: how fast the brush runs out of paint (0 = never). */
+    /** Real paint: how fast the brush runs out of paint, and how it skips at a very light touch (0 = never). */
     val dryout: Float = 0f,
     /** Real paint: how strongly the bristle streaks show (0..1). */
     val bristles: Float = 0f,

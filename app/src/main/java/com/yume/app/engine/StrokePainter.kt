@@ -1679,6 +1679,20 @@ class StrokePainter(private val engine: DrawingEngine) {
     }
 
     /**
+     * How much of its paint a real-paint brush gives up at the pen's pressure:
+     * all of it, except at a very light touch, where the hairs only graze the
+     * canvas. A brush that runs dry sooner also needs a firmer touch, and one
+     * that never does always covers.
+     */
+    private fun touchFor(brush: BrushPreset): Float {
+        val dry = brush.dryout.coerceIn(0f, 1f)
+        if (dry <= 0.001f) return 1f
+        val full = 0.2f + 0.15f * dry
+        val t = ((pressure - TOUCH_NONE) / (full - TOUCH_NONE)).coerceIn(0f, 1f)
+        return TOUCH_MIN + (1f - TOUCH_MIN) * t
+    }
+
+    /**
      * One real-paint dab: read the canvas under the tip into the tip frame,
      * let [PaintMixer] pick up, mix and dry, then lerp the layer toward the
      * result by the tip's coverage. The mixer's output is resampled into a
@@ -1710,7 +1724,7 @@ class StrokePainter(private val engine: DrawingEngine) {
             mixRows.set(win, x, y, half, angle)
             surface.prepareTip(n)
             val t1 = System.nanoTime()
-            mixer.dab(copy, mixUnder, mixColourPx, mixCoverPx, x, y, half, angle, alpha, underIsLayer = true, io = mixRows)
+            mixer.dab(copy, mixUnder, mixColourPx, mixCoverPx, x, y, half, angle, alpha, underIsLayer = true, io = mixRows, touch = touchFor(brush))
             val t2 = System.nanoTime()
             surface.lay(win, px, x, y, half, angle, n, target.alphaLock)
             mixDabs++
@@ -1747,7 +1761,7 @@ class StrokePainter(private val engine: DrawingEngine) {
 
         val t1 = System.nanoTime()
         // 2. Mix.
-        mixer.dab(copy, mixUnder, mixColourPx, mixCoverPx, x, y, half, angle, alpha)
+        mixer.dab(copy, mixUnder, mixColourPx, mixCoverPx, x, y, half, angle, alpha, touch = touchFor(brush))
         val t2 = System.nanoTime()
         mixDabs++
         mixReadNs += t1 - t0
@@ -2063,6 +2077,10 @@ class StrokePainter(private val engine: DrawingEngine) {
 private const val TIP_BINS = 128
 
         // Debug counters read by the harness benchmark; harmless in the app.
+        /** Real paint: the pressure at which a brush barely marks, and how much paint it still gives. */
+        private const val TOUCH_NONE = 0.03f
+        private const val TOUCH_MIN = 0.22f
+
         // Real paint: dabs, and time in the tip refresh, the canvas read, the
         // mixing and the write back (ns), for the paint benchmark.
         @JvmField var mixDabs = 0L

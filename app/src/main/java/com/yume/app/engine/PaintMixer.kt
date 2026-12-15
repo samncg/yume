@@ -304,11 +304,15 @@ internal class PaintMixer {
      * (degrees), all in document space: the tip frame is mapped back onto the
      * canvas for the paper tooth, which is fixed to the canvas. With [io],
      * [under] is filled and the output taken as the rows are mixed.
+     *
+     * [touch] is how much of its paint the brush gives up at this pressure: a
+     * tip barely resting on the canvas skips like one that has run dry, and
+     * covers again as soon as it is pressed, since the paint is still in it.
      */
     fun dab(
         copy: Int, under: IntArray, outColour: IntArray, outCover: IntArray,
         cx: Float, cy: Float, half: Float, angle: Float, alpha: Float,
-        underIsLayer: Boolean = false, io: Rows? = null
+        underIsLayer: Boolean = false, io: Rows? = null, touch: Float = 1f
     ) {
         val r = reservoir(copy)
         val nn = n * n
@@ -375,7 +379,8 @@ internal class PaintMixer {
         }
 
         // Everything below is per texel: what can be worked out once per dab is.
-        val drying = dry && !blender && load < 0.75f
+        val given = load * touch
+        val drying = dry && !blender && given < 0.75f
         val span = 0.7072f * n * texel + 1f
         if (rough > 0f) {
             val a0 = (r.travel - span) / diameter
@@ -488,7 +493,7 @@ internal class PaintMixer {
                     val along = (r.travel + (lx * tx + ly * ty) * texel) * streakScale
                     val grit = 0.45f * toothAt(gx * toothScale, gy * toothScale) +
                         0.55f * skip.at(k, along)
-                    val b = load * (if (bristly) 0.7f + 0.3f * bLoad else 1f)
+                    val b = given * (if (bristly) 0.7f + 0.3f * bLoad else 1f)
                     val centre = 1.05f - b * 1.7f
                     // Where a drying bristle skips, paint does not reach at
                     // all (reach, not thickness: the gap keeps what is under).

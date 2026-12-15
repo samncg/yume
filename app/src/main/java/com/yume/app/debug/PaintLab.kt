@@ -280,6 +280,56 @@ object PaintLab {
         return engine.flatten()
     }
 
+    /**
+     * The same stroke at falling pressure with the brushes that run dry, and
+     * one that swells from nothing and back (`files/pressurelab.png`): how the
+     * paint breaks up as the touch gets lighter.
+     */
+    fun pressure(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        return try {
+            val engine = DrawingEngine(W, H)
+            engine.backgroundColor = 0xFFF3EEE4.toInt()
+            val session = DrawingSession("lab", "Pressure lab", engine, History())
+            session.view.setViewport(W, H)
+            session.view.pan(W / 2f, H / 2f)
+            session.presets = BrushLibrary.defaults
+            session.assist = 0f
+            session.quickShapeEnabled = false
+            val lab = Lab(session, engine)
+            engine.selectLayer(engine.layers.first().id)
+            val ids = listOf("rp-oil-round", "rp-oil-flat", "oil-paint", "gouache", "acr-round", "rp-dry")
+            val levels = floatArrayOf(0.5f, 0.3f, 0.2f, 0.15f, 0.1f, 0.06f, 0.03f)
+            val cw = W / ids.size.toFloat()
+            for ((c, id) in ids.withIndex()) {
+                for ((half, size) in listOf(70f, 20f).withIndex()) {
+                    lab.lib(id, size)
+                    session.color = 0xFF1F4E9C.toInt()
+                    val top = if (half == 0) 70f else 1130f
+                    val gap = if (half == 0) 115f else 70f
+                    for ((k, p) in levels.withIndex()) {
+                        val y = top + k * gap
+                        lab.stroke(c * cw + 30f, y, (c + 1) * cw - 30f, y, p0 = p, p1 = p)
+                    }
+                    val y = top + levels.size * gap
+                    lab.stroke(c * cw + 30f, y, (c + 1) * cw - 30f, y, p0 = 0.02f, p1 = 0.6f)
+                }
+            }
+            session.runCommands()
+            engine.compositeAll()
+            val flat = engine.flatten()
+            File(app.filesDir, "pressurelab.png").outputStream().use { flat.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            flat.recycle()
+            "pressurelab: ${ids.size} brushes\n"
+        } catch (t: Throwable) {
+            Log.e(TAG, "pressurelab failed", t)
+            "pressurelab: FAIL ${t.javaClass.simpleName}: ${t.message}\n"
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+    }
+
     /** Four hand-like strokes with each of a dozen non-pen presets: start, lift and variety. */
     fun strokes(app: YumeApp): String {
         val oldS = TileStoreConfig.useSparseLayers

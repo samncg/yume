@@ -192,6 +192,8 @@ object YumeHarness {
                     out.append(ScenePainter.paintSunset(app, save = only == "sunset"))
                 } else if (only == "paintlab") {
                     out.append(PaintLab.run(app))
+                } else if (only == "pressurelab") {
+                    out.append(PaintLab.pressure(app))
                 } else if (only == "paintcheck") {
                     out.append(PaintLab.check(app))
                 } else if (only == "paintbench") {
