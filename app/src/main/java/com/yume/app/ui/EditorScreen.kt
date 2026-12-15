@@ -126,8 +126,11 @@ fun EditorScreen(
     }
     // Guide handles are draggable only while the Guides panel is open.
     LaunchedEffect(panel == PanelId.Guides) { session.setGuideEditing(panel == PanelId.Guides) }
-    // The 3D panel takes one-finger touches for the scene while it is open.
-    LaunchedEffect(panel == PanelId.Scene3D) { session.setSceneEditing(panel == PanelId.Scene3D) }
+    // Opening the 3D panel starts work on the scene: one-finger touches are
+    // the scene's, also with the panel closed, until Done or another tool.
+    var scene3DOn by remember { mutableStateOf(false) }
+    LaunchedEffect(panel == PanelId.Scene3D) { if (panel == PanelId.Scene3D) scene3DOn = true }
+    LaunchedEffect(scene3DOn) { session.setSceneEditing(scene3DOn) }
     // Squeeze menu position (window px), or null when closed.
     var penMenuAt by remember { mutableStateOf<Offset?>(null) }
 
@@ -285,6 +288,7 @@ fun EditorScreen(
                         // First tap selects the tool; a tap on the tool that is
                         // already selected opens (or closes) its settings.
                         val sameTool = state.tool == tool
+                        scene3DOn = false
                         session.chooseTool(tool)
                         showPanel(
                             when {
@@ -416,6 +420,7 @@ fun EditorScreen(
                                         // Like the toolbar: a hidden tool is chosen with
                                         // one tap, and a second tap opens its settings.
                                         val same = state.tool == t
+                                        scene3DOn = false
                                         session.chooseTool(t)
                                         showPanel(if (same) toolChrome(t).third else null)
                                     }
@@ -437,6 +442,7 @@ fun EditorScreen(
                             // First tap selects the tool; a tap on the tool that is
                             // already selected opens (or closes) its settings.
                             val sameTool = state.tool == tool
+                            scene3DOn = false
                             session.chooseTool(tool)
                             showPanel(
                                 when {
@@ -767,6 +773,28 @@ fun EditorScreen(
                             Modifier.padding(bottom = with(LocalDensity.current) { timelineTop.toDp() } + 10.dp)
                         } else {
                             Modifier.navigationBarsPadding().padding(bottom = 26.dp)
+                        }
+                    )
+            )
+        }
+
+        if (scene3DOn && !state.transforming && state.chromeVisible && state.scene3d.visible) {
+            val low = isCompact()
+            Scene3DBar(
+                state, session,
+                onSettings = { showPanel(if (panel == PanelId.Scene3D) null else PanelId.Scene3D) },
+                onDone = {
+                    scene3DOn = false
+                    if (panel == PanelId.Scene3D) panel = null
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(
+                        if (timelineOpen && state.tracks.isNotEmpty() && timelineTop > 0f) {
+                            Modifier.padding(bottom = with(LocalDensity.current) { timelineTop.toDp() } + 10.dp)
+                        } else {
+                            // On a phone, above the tools along the bottom.
+                            Modifier.navigationBarsPadding().padding(bottom = if (low) 78.dp else 22.dp)
                         }
                     )
             )

@@ -493,6 +493,7 @@ class SurfaceRenderer(
             drawTransform(canvas, matrix)
             drawCloneSource(canvas, matrix)
             drawInsertEditor(canvas, matrix)
+            session.drawSceneHandles(canvas)
             drawGradientGuide(canvas, matrix)
             drawPendingInk(canvas, matrix)
             drawPrediction(canvas, matrix)
