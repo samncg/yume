@@ -61,10 +61,12 @@ internal class SceneOverlay(private val wake: () -> Unit) {
             .getOrNull() ?: return quick?.bitmap
         quick = Picture(key, bmp)
         quickMs = (System.nanoTime() - t) / 1e6f
-        // As large as keeps up with the finger. (It changes seldom: each size needs memory of its own.)
+        // As large as keeps up with the finger, with time left to put it on the screen within a frame at 60 Hz.
+        // (It changes seldom: each size needs memory of its own.)
         if (moving) {
-            late = if (quickMs > 16f) late + 1 else 0
-            spareTime = if (quickMs < 10.5f) spareTime + 1 else 0
+            // (The smallest is soft to look at: only when it would stutter.)
+            late = if (quickMs > (if (size > 1) 14.5f else 19f)) late + 1 else 0
+            spareTime = if (quickMs < 9.5f) spareTime + 1 else 0
             if (late >= 3 && size > 0) { size--; late = 0 }
             if (spareTime >= 12 && size < SIZES.size - 1) { size++; spareTime = 0 }
         }

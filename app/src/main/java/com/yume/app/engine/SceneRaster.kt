@@ -93,6 +93,12 @@ internal class SceneRoom {
     private val shorts = Pool({ it.size }, { ShortArray(it) })
     val bands = java.util.concurrent.ConcurrentLinkedQueue<Any>()
 
+    private var before: Set<Any> = emptySet()
+    private var now = HashSet<Any>()
+
+    /** Whether the last picture had [pose] in it too. */
+    @Synchronized fun seen(pose: Any): Boolean { now.add(pose); return pose in before }
+
     /** An array of [n]; what is in it is left over from before. */
     @Synchronized fun floats(n: Int): FloatArray = floats.take(n)
     @Synchronized fun ints(n: Int): IntArray = ints.take(n)
@@ -102,7 +108,7 @@ internal class SceneRoom {
     fun zeros(n: Int): FloatArray = floats(n).also { java.util.Arrays.fill(it, 0f) }
 
     /** The picture is drawn: its arrays are free for the next (those it did not need go). */
-    @Synchronized fun done() { floats.done(); ints.done(); shorts.done() }
+    @Synchronized fun done() { floats.done(); ints.done(); shorts.done(); before = now; now = HashSet() }
 }
 
 /** One object ready to draw: its surface in the world, and its guide lines. */
@@ -146,8 +152,8 @@ internal class SceneSolid(
             val pose = o.pose ?: FloatArray(Joint.POSE_SIZE)
             val key = o.body to pose.toList()
             synchronized(posed) { posed[key] }?.let { return it }
-            // In a drag: gone with the next frame.
-            if (room != null) return FigureMesh.of(o.body).deform(pose, room)
+            // In a drag: gone with the next frame, unless it was in the last one just so (a figure standing by).
+            if (room != null && !room.seen(key)) return FigureMesh.of(o.body).deform(pose, room)
             val p = FigureMesh.of(o.body).deform(pose)
             synchronized(posed) { posed[key] = p }
             return p
