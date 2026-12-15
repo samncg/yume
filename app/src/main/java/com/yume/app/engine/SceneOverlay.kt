@@ -63,8 +63,8 @@ internal class SceneOverlay(private val wake: () -> Unit) {
         quickMs = (System.nanoTime() - t) / 1e6f
         // As large as keeps up with the finger. (It changes seldom: each size needs memory of its own.)
         if (moving) {
-            late = if (quickMs > 21f) late + 1 else 0
-            spareTime = if (quickMs < 12f) spareTime + 1 else 0
+            late = if (quickMs > 16f) late + 1 else 0
+            spareTime = if (quickMs < 10.5f) spareTime + 1 else 0
             if (late >= 3 && size > 0) { size--; late = 0 }
             if (spareTime >= 12 && size < SIZES.size - 1) { size++; spareTime = 0 }
         }
