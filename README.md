@@ -86,10 +86,17 @@ glass, and every gesture, button and default can be changed in Settings.
   the play range.
 
 ### 3D
-- **Posable figures** and simple shapes (cubes, spheres, cylinders, cones) to
-  draw from, over the canvas: pick a pose (stand, walk, run, sit, jump, reach,
-  kneel, think) or bend any joint by dragging it, turn around the scene with
-  a finger, and move the light. Shadows fall on the ground.
+- **Posable figures**, male and female: sculpted bodies with guide lines over
+  them (down the middle, across the face, round the chest, waist, hips and
+  joints), to draw from over the canvas. Drag a hand, foot, elbow, knee, the
+  hips, chest or head with the pen or a finger and the rest of the body
+  follows; tap a part for rings that turn just that one. Or start from a pose
+  (stand, walk, run, sit, jump, reach, kneel, think) and a hand shape.
+- **Simple shapes**: cubes, spheres, cylinders and cones. Everything is moved,
+  turned, lifted, sized and stretched with handles on the canvas.
+- **Lights**, up to eight at once: point, sun, spot and area lights, each with
+  its own colour, strength, shadows, cone or size. Drag a light to place it
+  and its crosshair to aim it, right on the canvas.
 - A **perspective grid** on the ground and the horizon line, turning with the
   camera so they always match the scene's vanishing points.
 - Place the scene on a layer when you want it in the picture.
