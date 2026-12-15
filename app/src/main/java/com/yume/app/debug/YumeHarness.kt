@@ -190,6 +190,10 @@ object YumeHarness {
                     out.append(scoreHistory16k(app))
                 } else if (only == "sunset" || only == "sunsetdraft") {
                     out.append(ScenePainter.paintSunset(app, save = only == "sunset"))
+                } else if (only == "paintlab") {
+                    out.append(PaintLab.run(app))
+                } else if (only == "strokelab") {
+                    out.append(PaintLab.strokes(app))
                 } else if (only == "bleedtest") {
                     out.append(scoreBleedTest(app))
                 } else if (only == "cursordab") {
@@ -4295,7 +4299,7 @@ object YumeHarness {
         TileStoreConfig.useSparseLayers = true
         try {
             val lib = com.yume.app.engine.BrushLibrary.defaults
-            val picks = lib.filter { it.category == BrushCategory.Brush && it.sizeJitter == 0f && !it.bleeds && it.wetMix < 0.01f }
+            val picks = lib.filter { it.category == BrushCategory.Brush && it.sizeJitter == 0f && !it.bleeds && !it.realPaint && it.wetMix < 0.01f }
                 .let { l -> l.filterIndexed { i, _ -> i % 4 == 0 } }.take(14)
             var worstSize = 0f
             var worstOpacity = 0f

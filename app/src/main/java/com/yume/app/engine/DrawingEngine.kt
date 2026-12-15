@@ -1888,6 +1888,26 @@ class DrawingEngine(val width: Int, val height: Int) {
         renderInto(c, rect)
     }
 
+    /**
+     * The picture as shown, for [rect] only: what a real-paint brush mixing
+     * with every visible layer picks up under one dab. Unlike [readFlattened]
+     * it brings only [rect] up to date, so its cost follows the brush, not the
+     * canvas. Recompositing a region is idempotent, so the frame's own dirty
+     * tracking is left as it was.
+     */
+    fun readCompositeRect(rect: Rect, out: Bitmap) {
+        val st = compositeTiles
+        if (st != null) {
+            compositeRegion(rect)
+            st.readRectInto(rect, out)
+            return
+        }
+        val c = Canvas(out)
+        c.drawColor(0, BlendMode.CLEAR)
+        c.translate(-rect.left.toFloat(), -rect.top.toFloat())
+        renderInto(c, rect)
+    }
+
     /** Flattened copy including background, for export. */
     fun flatten(): Bitmap {
         val st = compositeTiles
