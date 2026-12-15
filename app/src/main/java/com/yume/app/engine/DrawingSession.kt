@@ -858,7 +858,7 @@ class DrawingSession(
      * painted) will look: the tool as it is now, since that is what paints
      * them. Null when the tool does not lay down ink.
      */
-    fun queuedInk(): LiveInk? = if (!activePreset.penLike) null else when (tool) {
+    fun queuedInk(): LiveInk? = if (!activePreset.penLike || sceneTouch) null else when (tool) {
         Tool.Brush -> LiveInk(false, color, brushOpacity)
         Tool.Eraser -> LiveInk(true, color, brushOpacity)
         else -> null

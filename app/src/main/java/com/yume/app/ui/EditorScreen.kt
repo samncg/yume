@@ -789,7 +789,9 @@ fun EditorScreen(
                     if (panel == PanelId.Scene3D) panel = null
                 },
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    // (The open panel is on the left: the bar keeps out of its way.)
+                    .align(if (panel == PanelId.Scene3D) Alignment.BottomEnd else Alignment.BottomCenter)
+                    .padding(end = if (panel == PanelId.Scene3D) 20.dp else 0.dp)
                     .then(
                         if (timelineOpen && state.tracks.isNotEmpty() && timelineTop > 0f) {
                             Modifier.padding(bottom = with(LocalDensity.current) { timelineTop.toDp() } + 10.dp)

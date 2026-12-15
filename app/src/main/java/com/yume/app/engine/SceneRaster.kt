@@ -710,14 +710,19 @@ internal class SceneRaster(
             val bx = v[bb]; val by = v[bb + 1]; val bz = v[bb + 2]
             val cx = v[c]; val cy = v[c + 1]; val cz = v[c + 2]
             // Each corner's share at view point (X, Y, 1) is its edge's plane there; their sum gives the depth.
-            val n0x = by * cz - bz * cy; val n0y = bz * cx - bx * cz; val n0z = bx * cy - by * cx
-            val n1x = cy * az - cz * ay; val n1y = cz * ax - cx * az; val n1z = cx * ay - cy * ax
-            val n2x = ay * bz - az * by; val n2y = az * bx - ax * bz; val n2z = ax * by - ay * bx
-            val det = ax * n0x + ay * n0y + az * n0z
+            // (From the edges, not the far corners: a small triangle far away would drown in rounding.)
+            val ux = cx - bx; val uy = cy - by; val uz = cz - bz
+            val vx = ax - cx; val vy = ay - cy; val vz = az - cz
+            val wx = bx - ax; val wy = by - ay; val wz = bz - az
+            val n0x = by * uz - bz * uy; val n0y = bz * ux - bx * uz; val n0z = bx * uy - by * ux
+            val n1x = cy * vz - cz * vy; val n1y = cz * vx - cx * vz; val n1z = cx * vy - cy * vx
+            val n2x = ay * wz - az * wy; val n2y = az * wx - ax * wz; val n2z = ax * wy - ay * wx
+            val nx = wz * vy - wy * vz; val ny = wx * vz - wz * vx; val nz = wy * vx - wx * vy
+            val det = ax * nx + ay * ny + az * nz
             if (det <= 1e-14f) continue
-            val sx = (n0x + n1x + n2x) / det; val sy = (n0y + n1y + n2y) / det; val sz = (n0z + n1z + n2z) / det
+            val sx = nx / det; val sy = ny / det; val sz = nz / det
             // Neighbours overlap by a hair, so no gap shows between them.
-            val hair = -det * 1e-5f
+            val hair = -det * 1e-4f
             val from = max(lo, y0); val to = min(hi, y1)
             val px0 = o.xMin[t] * ss; val px1 = o.xMax[t] * ss + ss - 1
             val x0 = (px0 + 0.5f) * step - cam.cx * inv

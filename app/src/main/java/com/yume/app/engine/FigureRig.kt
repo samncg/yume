@@ -1,6 +1,5 @@
 package com.yume.app.engine
 
-import java.io.DataInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -344,15 +343,23 @@ internal class FigureMesh private constructor(
     private val detail: FloatArray
 
     init {
-        val sets = Array(count) { java.util.TreeSet<Int>() }
-        for (t in idx.indices step 3) for (k in 0 until 3) {
-            sets[idx[t + k]].add(idx[t + (k + 1) % 3])
-            sets[idx[t + (k + 1) % 3]].add(idx[t + k])
-        }
+        // Both others of each triangle round a vertex, in order and each once.
         nearStart = IntArray(count + 1)
-        for (v in 0 until count) nearStart[v + 1] = nearStart[v] + sets[v].size
-        near = IntArray(nearStart[count])
-        for (v in 0 until count) for ((k, n) in sets[v].withIndex()) near[nearStart[v] + k] = n * 3
+        val all = IntArray(idx.size * 2)
+        var n = 0
+        for (v in 0 until count) {
+            val from = n
+            for (c in cornerStart[v] until cornerStart[v + 1]) {
+                val t = corner[c] * 3
+                for (k in 0 until 3) if (idx[t + k] != v) all[n++] = idx[t + k] * 3
+            }
+            java.util.Arrays.sort(all, from, n)
+            var to = from
+            for (i in from until n) if (i == from || all[i] != all[i - 1]) all[to++] = all[i]
+            n = to
+            nearStart[v + 1] = n
+        }
+        near = all.copyOf(n)
         val room = Room()
         val even = even(rest, room)
         normals(even, room.faces, room.nrm)
@@ -504,26 +511,27 @@ internal class FigureMesh private constructor(
 
         private fun read(body: FigureBody): FigureMesh {
             val stream = FigureMesh::class.java.classLoader?.getResourceAsStream(body.mesh) ?: error("The figure's mesh is missing.")
-            DataInputStream(GZIPInputStream(stream, 1 shl 15).buffered(1 shl 16)).use { d ->
-                check(d.readInt() == 0x59464947 && d.readInt() == 1) { "Not a figure mesh." }
-                val n = d.readInt()
-                val faces = d.readInt()
-                val points = d.readInt()
-                val segs = d.readInt()
-                val rest = FloatArray(n * 3)
-                for (c in 0 until 3) for (i in 0 until n) rest[i * 3 + c] = d.readShort() / 10000f
-                val ao = FloatArray(n) { d.readUnsignedByte() / 255f }
-                val bone = IntArray(n * 4)
-                for (k in 0 until 4) for (i in 0 until n) bone[i * 4 + k] = d.readUnsignedByte()
-                val share = FloatArray(n * 4)
-                for (k in 0 until 4) for (i in 0 until n) share[i * 4 + k] = d.readUnsignedByte() / 255f
-                val idx = IntArray(faces * 3) { d.readUnsignedShort() }
-                val a = IntArray(points); val b = IntArray(points); val t = FloatArray(points)
-                for (i in 0 until points) { a[i] = d.readUnsignedShort(); b[i] = d.readUnsignedShort(); t[i] = d.readUnsignedByte() / 255f }
-                val seg = IntArray(segs * 2); val kind = ByteArray(segs)
-                for (i in 0 until segs) { seg[i * 2] = d.readUnsignedShort(); seg[i * 2 + 1] = d.readUnsignedShort(); kind[i] = d.readByte() }
-                return FigureMesh(body, rest, ao, bone, share, idx, a, b, t, seg, kind)
-            }
+            val d = java.nio.ByteBuffer.wrap(GZIPInputStream(stream, 1 shl 15).use { it.readBytes() })
+            fun short() = d.short.toInt() and 0xFFFF
+            fun byte() = d.get().toInt() and 0xFF
+            check(d.int == 0x59464947 && d.int == 1) { "Not a figure mesh." }
+            val n = d.int
+            val faces = d.int
+            val points = d.int
+            val segs = d.int
+            val rest = FloatArray(n * 3)
+            for (c in 0 until 3) for (i in 0 until n) rest[i * 3 + c] = d.short / 10000f
+            val ao = FloatArray(n) { byte() / 255f }
+            val bone = IntArray(n * 4)
+            for (k in 0 until 4) for (i in 0 until n) bone[i * 4 + k] = byte()
+            val share = FloatArray(n * 4)
+            for (k in 0 until 4) for (i in 0 until n) share[i * 4 + k] = byte() / 255f
+            val idx = IntArray(faces * 3) { short() }
+            val a = IntArray(points); val b = IntArray(points); val t = FloatArray(points)
+            for (i in 0 until points) { a[i] = short(); b[i] = short(); t[i] = byte() / 255f }
+            val seg = IntArray(segs * 2); val kind = ByteArray(segs)
+            for (i in 0 until segs) { seg[i * 2] = short(); seg[i * 2 + 1] = short(); kind[i] = d.get() }
+            return FigureMesh(body, rest, ao, bone, share, idx, a, b, t, seg, kind)
         }
     }
 }
