@@ -56,6 +56,15 @@ internal class PaintMixer {
         var travel = 0f
     }
 
+    /**
+     * Fills `under` and takes the output band by band, on whichever core is
+     * mixing that band, instead of in passes of their own.
+     */
+    interface Rows {
+        fun under(v0: Int, v1: Int)
+        fun done(v0: Int, v1: Int)
+    }
+
     /** Reservoir edge in texels (fixed for a stroke). */
     var n = 0
         private set
@@ -63,7 +72,8 @@ internal class PaintMixer {
     private val reservoirs = ArrayList<Reservoir>()
 
     /** Tip coverage at N x N, 0..1 (the dab bitmap, resampled once per stroke). */
-    private var mask = FloatArray(0)
+    var mask = FloatArray(0)
+        private set
 
     // Bristles: per-stroke random load and width per bristle.
     private var bristleCount = 0
@@ -169,6 +179,95 @@ internal class PaintMixer {
         }
     }
 
+    // Noise along the stroke, per bristle. Across the tip each bristle sits at
+    // one fixed lattice position, so a dab needs only a few values per bristle
+    // and the texels blend between them: the same numbers as working the
+    // noise out for every texel, without doing it tens of thousands of times.
+    private class Along {
+        var v = FloatArray(0)
+        var row0 = 0
+        var rows = 0
+        fun fill(count: Int, kx: Float, ox: Float, from: Float, to: Float) {
+            row0 = floor(from).toInt() - 1
+            rows = floor(to).toInt() + 3 - row0
+            if (v.size < count * rows) v = FloatArray(count * rows)
+            for (k in 0 until count) {
+                val x = k * kx + ox
+                val fx = floor(x)
+                val ix = fx.toInt()
+                var tx = x - fx
+                tx = tx * tx * (3f - 2f * tx)
+                for (j in 0 until rows) {
+                    val a = hash(ix, row0 + j)
+                    val b = hash(ix + 1, row0 + j)
+                    v[k * rows + j] = a + (b - a) * tx
+                }
+            }
+        }
+        fun at(k: Int, y: Float): Float {
+            var iy = y.toInt()
+            if (iy > y) iy--
+            var ty = y - iy
+            ty = ty * ty * (3f - 2f * ty)
+            val i = k * rows + iy - row0
+            val top = v[i]
+            return top + (v[i + 1] - top) * ty
+        }
+    }
+
+    /** A window of the paper's noise lattice, kept while the dabs stay inside it. */
+    private class Lattice {
+        var v = FloatArray(0)
+        var x0 = 0
+        var y0 = 0
+        var w = 0
+        var h = 0
+        fun cover(l: Float, t: Float, r: Float, b: Float) {
+            val ix0 = floor(l).toInt() - 1
+            val iy0 = floor(t).toInt() - 1
+            val ix1 = floor(r).toInt() + 3
+            val iy1 = floor(b).toInt() + 3
+            if (ix0 >= x0 && iy0 >= y0 && ix1 <= x0 + w && iy1 <= y0 + h) return
+            x0 = ix0 - LATTICE_PAD
+            y0 = iy0 - LATTICE_PAD
+            w = ix1 - ix0 + 2 * LATTICE_PAD
+            h = iy1 - iy0 + 2 * LATTICE_PAD
+            if (v.size < w * h) v = FloatArray(w * h)
+            for (y in 0 until h) for (x in 0 until w) v[y * w + x] = hash(x0 + x, y0 + y)
+        }
+        fun at(x: Float, y: Float): Float {
+            var ix = x.toInt()
+            if (ix > x) ix--
+            var iy = y.toInt()
+            if (iy > y) iy--
+            var tx = x - ix
+            var ty = y - iy
+            tx = tx * tx * (3f - 2f * tx)
+            ty = ty * ty * (3f - 2f * ty)
+            val i = (iy - y0) * w + ix - x0
+            val a = v[i]
+            val c = v[i + w]
+            val top = a + (v[i + 1] - a) * tx
+            val bot = c + (v[i + w + 1] - c) * tx
+            return top + (bot - top) * ty
+        }
+    }
+
+    private val edgeSlow = Along()
+    private val edgeFast = Along()
+    private val skip = Along()
+    private val grain = Lattice()
+    private val weave = Lattice()
+
+    /**
+     * Canvas tooth, 0..1, fixed to the document: fine grain plus a coarser
+     * weave. Read from the windows, which must cover the dab's box.
+     */
+    private fun toothAt(x: Float, y: Float): Float {
+        val t = 0.62f * grain.at(x, y) + 0.38f * weave.at(x * 0.31f + 17.3f, y * 0.31f - 5.1f)
+        return if (t < 1f) t else 1f
+    }
+
     /** Replaces the tip mask (same size as [begin]'s) as the tip changes mid-stroke. */
     fun setMask(tipAlpha: IntArray) {
         for (i in 0 until n * n) mask[i] = tipAlpha[i] / 255f
@@ -203,12 +302,13 @@ internal class PaintMixer {
      *
      * [cx], [cy] is the dab centre, [half] its radius and [angle] its rotation
      * (degrees), all in document space: the tip frame is mapped back onto the
-     * canvas for the paper tooth, which is fixed to the canvas.
+     * canvas for the paper tooth, which is fixed to the canvas. With [io],
+     * [under] is filled and the output taken as the rows are mixed.
      */
     fun dab(
         copy: Int, under: IntArray, outColour: IntArray, outCover: IntArray,
         cx: Float, cy: Float, half: Float, angle: Float, alpha: Float,
-        underIsLayer: Boolean = false
+        underIsLayer: Boolean = false, io: Rows? = null
     ) {
         val r = reservoir(copy)
         val nn = n * n
@@ -230,6 +330,7 @@ internal class PaintMixer {
         if (!r.primed) {
             r.load = startLoad
             if (blender) {
+                io?.under(0, n)
                 for (i in 0 until nn) loadPixel(r, i, under[i])
             } else {
                 for (i in 0 until nn) {
@@ -273,7 +374,36 @@ internal class PaintMixer {
             }
         }
 
-        for (v in 0 until n) {
+        // Everything below is per texel: what can be worked out once per dab is.
+        val drying = dry && !blender && load < 0.75f
+        val span = 0.7072f * n * texel + 1f
+        if (rough > 0f) {
+            val a0 = (r.travel - span) / diameter
+            val a1 = (r.travel + span) / diameter
+            edgeSlow.fill(bc, 5.93f, 3.3f, a0 * 0.9f, a1 * 0.9f)
+            edgeFast.fill(bc, 2.17f, 9.1f, a0 * 3.2f, a1 * 3.2f)
+        }
+        if (drying) skip.fill(bc, 13.7f, 0.5f, (r.travel - span) * streakScale, (r.travel + span) * streakScale)
+        if (rough > 0f || drying) {
+            val l = (cx - span) * toothScale
+            val t = (cy - span) * toothScale
+            val rr = (cx + span) * toothScale
+            val b = (cy + span) * toothScale
+            grain.cover(l, t, rr, b)
+            weave.cover(l * 0.31f + 17.3f, t * 0.31f - 5.1f, rr * 0.31f + 17.3f, b * 0.31f - 5.1f)
+        }
+        val bristly = bristles > 0f
+        val edgeFrom = 1f - rough * 0.8f
+        val rc0 = r.c0
+        val rc1 = r.c1
+        val rc2 = r.c2
+        val ra = r.a
+
+        // Each texel has its own paint and writes only itself, so rows can be
+        // mixed on several cores at once with the same result.
+        MixPool.rows(n, MixPool.MIX_ROWS) { v0, v1 ->
+          io?.under(v0, v1)
+          for (v in v0 until v1) {
             val ly = v + 0.5f - hn
             for (u in 0 until n) {
                 val i = v * n + u
@@ -290,19 +420,19 @@ internal class PaintMixer {
 
                 // Bristle under this texel.
                 var bLoad = 1f
-                val s = ((lx * px + ly * py) / n + 0.5f).coerceIn(0f, 0.9999f) * bc
-                val k = s.toInt().coerceIn(0, bc - 1)
-                if (bristles > 0f) {
+                val s = clamp((lx * px + ly * py) / n + 0.5f, 0f, 0.9999f) * bc
+                val k = min(s.toInt(), bc - 1)
+                if (bristly) {
                     bLoad = bristleNow[k]
                     if (underIsLayer) {
                         // As paint thickness: blended smoothly between
                         // neighbouring bristles, since a gap a texel wide
                         // only aliases into a woven pattern.
                         val sc = s - 0.5f
-                        val k0 = floor(sc).toInt()
+                        val k0 = if (sc < 0f) -1 else sc.toInt()
                         val fr = sc - k0
-                        val l0 = bristleNow[k0.coerceIn(0, bc - 1)]
-                        val l1 = bristleNow[(k0 + 1).coerceIn(0, bc - 1)]
+                        val l0 = bristleNow[if (k0 < 0) 0 else k0]
+                        val l1 = bristleNow[if (k0 + 1 < bc) k0 + 1 else bc - 1]
                         val bl = l0 + (l1 - l0) * fr * fr * (3f - 2f * fr)
                         mt *= 1f - bristles * 0.9f * (1f - bl)
                     } else {
@@ -319,17 +449,17 @@ internal class PaintMixer {
                 // paint up. Reach only: the paint is no thinner.
                 if (rough > 0f) {
                     val across = abs(s / bc - 0.5f) * 2f
-                    if (across > 1f - rough * 0.8f) {
+                    if (across > edgeFrom) {
                         val alongR = (r.travel + (lx * tx + ly * ty) * texel) / diameter
-                        val nz = 0.65f * valueNoise(k * 5.93f + 3.3f, alongR * 0.9f) +
-                            0.35f * valueNoise(k * 2.17f + 9.1f, alongR * 3.2f)
+                        val nz = 0.65f * edgeSlow.at(k, alongR * 0.9f) +
+                            0.35f * edgeFast.at(k, alongR * 3.2f)
                         val reach = 1f - rough * (0.1f + 0.6f * nz)
                         m *= 1f - smooth(reach - 0.07f, reach + 0.02f, across)
                         if (m > 0.002f) {
                             val gx = cx + (lx * ca - ly * sa) * texel
                             val gy = cy + (lx * sa + ly * ca) * texel
                             val fringe = smooth(reach - 0.3f, reach, across)
-                            m *= 1f - fringe * rough * (1f - tooth(gx * toothScale, gy * toothScale))
+                            m *= 1f - fringe * rough * (1f - toothAt(gx * toothScale, gy * toothScale))
                         }
                     }
                 }
@@ -338,34 +468,34 @@ internal class PaintMixer {
                 val p = under[i]
                 if (pick > 0f) mixInto(r, i, p, pick)
                 // 2. Fresh paint, less of it from a lean bristle or a dry brush.
-                val fresh = rate * load * (if (bristles > 0f) 0.5f + 0.5f * bLoad else 1f)
+                val fresh = rate * load * (if (bristly) 0.5f + 0.5f * bLoad else 1f)
                 if (fresh > 0f) {
-                    val aa = r.a[i]
+                    val aa = ra[i]
                     val wB = fresh
                     val wA = (1f - fresh) * aa
                     val t = if (wA + wB > 1e-6f) wB / (wA + wB) else 1f
-                    r.c0[i] += (b0 - r.c0[i]) * t
-                    r.c1[i] += (b1 - r.c1[i]) * t
-                    r.c2[i] += (b2 - r.c2[i]) * t
-                    r.a[i] = aa + (1f - aa) * fresh
+                    rc0[i] += (b0 - rc0[i]) * t
+                    rc1[i] += (b1 - rc1[i]) * t
+                    rc2[i] += (b2 - rc2[i]) * t
+                    ra[i] = aa + (1f - aa) * fresh
                 }
 
                 // 3. Dry brush: as the paint runs out, each bristle skips in
                 // streaks along the stroke and only the canvas tooth catches it.
-                if (dry && !blender && load < 0.75f) {
+                if (drying) {
                     val gx = cx + (lx * ca - ly * sa) * texel
                     val gy = cy + (lx * sa + ly * ca) * texel
                     val along = (r.travel + (lx * tx + ly * ty) * texel) * streakScale
-                    val grit = 0.45f * tooth(gx * toothScale, gy * toothScale) +
-                        0.55f * valueNoise(k * 13.7f + 0.5f, along)
-                    val b = load * (if (bristles > 0f) 0.7f + 0.3f * bLoad else 1f)
+                    val grit = 0.45f * toothAt(gx * toothScale, gy * toothScale) +
+                        0.55f * skip.at(k, along)
+                    val b = load * (if (bristly) 0.7f + 0.3f * bLoad else 1f)
                     val centre = 1.05f - b * 1.7f
                     // Where a drying bristle skips, paint does not reach at
                     // all (reach, not thickness: the gap keeps what is under).
                     m *= smooth(centre - 0.1f, centre + 0.1f, grit)
                 }
 
-                var cover = ((if (underIsLayer) m else m * mt) * alpha).coerceIn(0f, 1f)
+                var cover = clamp((if (underIsLayer) m else m * mt) * alpha, 0f, 1f)
                 if (underIsLayer) {
                     // Reach eases out: a texel well inside the tip settles on
                     // its film in a dab or two, so the dab's position along
@@ -373,10 +503,10 @@ internal class PaintMixer {
                     val q = 1f - cover
                     cover = 1f - q * q * kotlin.math.sqrt(q)
                 }
-                var pa = r.a[i].coerceIn(0f, 1f)
-                var c0 = fromMix(r.c0[i])
-                var c1 = fromMix(r.c1[i])
-                var c2 = fromMix(r.c2[i])
+                var pa = clamp(ra[i], 0f, 1f)
+                var c0 = fromMix(rc0[i])
+                var c1 = fromMix(rc1[i])
+                var c2 = fromMix(rc2[i])
                 if (underIsLayer) {
                     // A lean hair or a thin streak lays a thin film of paint
                     // over what was there before the stroke. The layer moves
@@ -393,9 +523,9 @@ internal class PaintMixer {
                     if (ta > 0.0005f) {
                         val wu = ua * (1f - fa) / ta
                         val wf = fa / ta
-                        c0 = (c0 * wf + ((p shr 16) and 0xFF) * wu + 0.5f).toInt().coerceIn(0, 255)
-                        c1 = (c1 * wf + ((p shr 8) and 0xFF) * wu + 0.5f).toInt().coerceIn(0, 255)
-                        c2 = (c2 * wf + (p and 0xFF) * wu + 0.5f).toInt().coerceIn(0, 255)
+                        c0 = clampByte((c0 * wf + ((p shr 16) and 0xFF) * wu + 0.5f).toInt())
+                        c1 = clampByte((c1 * wf + ((p shr 8) and 0xFF) * wu + 0.5f).toInt())
+                        c2 = clampByte((c2 * wf + (p and 0xFF) * wu + 0.5f).toInt())
                     }
                     pa = ta
                     // A lean hair pulls the layer only as hard as it is loaded,
@@ -403,9 +533,11 @@ internal class PaintMixer {
                     cover *= 0.35f + 0.65f * thick
                 }
                 outCover[i] = (cover * 255f + 0.5f).toInt() shl 24 or 0x00FFFFFF
-                val oa = (pa * cover * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val oa = clampByte((pa * cover * 255f + 0.5f).toInt())
                 outColour[i] = (oa shl 24) or (c0 shl 16) or (c1 shl 8) or c2
             }
+          }
+          io?.done(v0, v1)
         }
     }
 
@@ -440,12 +572,17 @@ internal class PaintMixer {
     private fun toMix(byte: Int): Float = if (pigment) LOG_IN[byte] else byte / 255f
 
     private fun fromMix(v: Float): Int {
-        if (!pigment) return (v * 255f + 0.5f).toInt().coerceIn(0, 255)
-        val idx = ((v - LOG_MIN) * LOG_OUT_SCALE + 0.5f).toInt().coerceIn(0, LOG_OUT.size - 1)
+        if (!pigment) return clampByte((v * 255f + 0.5f).toInt())
+        val idx = ((v - LOG_MIN) * LOG_OUT_SCALE + 0.5f).toInt().let { if (it < 0) 0 else if (it >= LOG_STEPS) LOG_STEPS - 1 else it }
         return LOG_OUT[idx].toInt() and 0xFF
     }
 
     companion object {
+        /** Lattice cells kept around a dab, so a moving brush rarely needs new ones. */
+        private const val LATTICE_PAD = 8
+        private fun clamp(v: Float, lo: Float, hi: Float): Float = if (v < lo) lo else if (v > hi) hi else v
+        private fun clampByte(v: Int): Int = if (v < 0) 0 else if (v > 255) 255 else v
+
         /** Darkest reflectance pigment mixing reaches (log space needs a floor). */
         private const val R_MIN = 1f / 1500f
         private val LOG_MIN = ln(R_MIN)
@@ -471,7 +608,7 @@ internal class PaintMixer {
             if (c <= 0.0031308f) c * 12.92f else 1.055f * c.pow(1f / 2.4f) - 0.055f
 
         private fun smooth(e0: Float, e1: Float, x: Float): Float {
-            val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+            val t = clamp((x - e0) / (e1 - e0), 0f, 1f)
             return t * t * (3f - 2f * t)
         }
 
@@ -499,9 +636,5 @@ internal class PaintMixer {
             val bot = c + (d - c) * tx
             return top + (bot - top) * ty
         }
-
-        /** Canvas tooth, 0..1, fixed to the document: fine grain plus a coarser weave. */
-        fun tooth(x: Float, y: Float): Float =
-            min(1f, 0.62f * valueNoise(x, y) + 0.38f * valueNoise(x * 0.31f + 17.3f, y * 0.31f - 5.1f))
     }
 }

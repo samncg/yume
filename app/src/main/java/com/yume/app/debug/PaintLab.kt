@@ -10,6 +10,7 @@ import com.yume.app.engine.DrawingEngine
 import com.yume.app.engine.DrawingSession
 import com.yume.app.engine.History
 import com.yume.app.engine.InputEvent
+import com.yume.app.engine.StrokePainter
 import com.yume.app.engine.TileStoreConfig
 import com.yume.app.engine.Tool
 import java.io.File
@@ -98,6 +99,185 @@ object PaintLab {
                 yy += 18f
             }
         }
+    }
+
+    /**
+     * How fast the real-paint brushes keep up with a quick pen on a big canvas:
+     * one long wavy stroke, sampled every 25 px (about 6000 px/s at 240 Hz),
+     * over paint that is already there. `ms/kpx` is painting time per 1000 px
+     * of stroke (under about 80 the brush keeps up with a 12000 px/s flick);
+     * `comp` is bringing the picture up to date, every fourth sample, as the
+     * frames would.
+     */
+    fun bench(): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        val out = StringBuilder()
+        try {
+            for (side in intArrayOf(4096, 8192)) {
+                val engine = DrawingEngine(side, side)
+                engine.backgroundColor = 0xFFF3EEE4.toInt()
+                val session = DrawingSession("lab", "Paint bench", engine, History())
+                session.view.setViewport(side, side)
+                session.view.pan(side / 2f, side / 2f)
+                session.presets = BrushLibrary.defaults
+                session.assist = 0f
+                session.quickShapeEnabled = false
+                val lab = Lab(session, engine)
+                engine.selectLayer(engine.layers.first().id)
+                lab.lib("marker", 400f)
+                session.color = 0xFF1F4E9C.toInt()
+                for (k in 0 until 5) lab.stroke(100f, 300f + k * 420f, side - 100f, 300f + k * 420f, wave = 0f, p0 = 1f, p1 = 1f)
+                session.color = 0xFFE07A2E.toInt()
+                val ids = listOf("rp-oil-flat", "rp-oil-round", "rp-dry", "rp-smear", "flat-brush", "gouache", "studio-pen")
+                val sizes = if (side == 4096) floatArrayOf(8f, 16f, 32f, 64f, 128f, 256f) else floatArrayOf(16f, 64f)
+                for (id in ids) for (size in sizes) {
+                    lab.lib(id, size)
+                    var best = Double.MAX_VALUE
+                    var bestComp = 0.0
+                    var parts = ""
+                    val n = 150
+                    for (round in 0 until 3) {
+                        StrokePainter.resetMixStats()
+                        var paint = 0L
+                        var comp = 0L
+                        for (i in 0..n) {
+                            val x = 150f + i * 25f
+                            val y = 900f + sin(i * 0.12) .toFloat() * 350f
+                            val t0 = System.nanoTime()
+                            if (i == 0) session.pushInput(InputEvent.Down(0, x, y, 0.9f, 0f, true, false))
+                            else session.pushInput(InputEvent.Move(0, floatArrayOf(x), floatArrayOf(y), floatArrayOf(0.9f), 0f))
+                            session.runInput()
+                            val t1 = System.nanoTime()
+                            paint += t1 - t0
+                            if (i % 4 == 0) { engine.flush(); comp += System.nanoTime() - t1 }
+                        }
+                        val len = n * 25f * 1.6f
+                        val per = paint / 1e6 / (len / 1000.0)
+                        if (per < best) {
+                            best = per
+                            bestComp = comp / 1e6 / (len / 1000.0)
+                            parts = StrokePainter.mixStats()
+                        }
+                        session.pushInput(InputEvent.Up(0))
+                        session.runInput()
+                        session.runCommands()
+                        engine.flush()
+                    }
+                    out.append("%d %-13s %4.0f px: %7.1f ms/kpx comp %5.1f %s\n".format(side, id, size, best, bestComp, parts))
+                }
+                Runtime.getRuntime().gc()
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "paintbench failed", t)
+            out.append("paintbench: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /**
+     * The real-paint brush under everything that changes how a dab lands:
+     * selections, alpha lock, symmetry, pattern wrap, masks, undo, tiny tips.
+     * Each case is painted on tiled and on dense layers, which must agree, and
+     * the sheet (`files/paintcheck.png`, tiled above dense) is for comparing builds.
+     * A selection is the exception: tiled layers skip the dabs outside it, so
+     * the brush starts running dry where it enters, not where the pen landed.
+     */
+    fun check(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        val out = StringBuilder()
+        val names = listOf("plain", "selection", "alpha-lock", "symmetry", "radial", "pattern", "sample-all", "undo", "mask", "tiny")
+        val cell = 500
+        val sheet = Bitmap.createBitmap(names.size * cell, 2 * cell, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(sheet)
+        try {
+            for ((i, name) in names.withIndex()) {
+                val shots = listOf(true, false).map { sparse ->
+                    TileStoreConfig.useSparseLayers = sparse
+                    checkCase(name, cell)
+                }
+                for ((r, b) in shots.withIndex()) canvas.drawBitmap(b, (i * cell).toFloat(), (r * cell).toFloat(), null)
+                val px = shots.map { b -> IntArray(cell * cell).also { b.getPixels(it, 0, cell, 0, 0, cell, cell) } }
+                var worst = 0
+                var off = 0
+                for (k in px[0].indices) {
+                    val a = px[0][k]
+                    val b = px[1][k]
+                    if (a == b) continue
+                    off++
+                    for (sh in intArrayOf(0, 8, 16)) worst = maxOf(worst, kotlin.math.abs(((a shr sh) and 255) - ((b shr sh) and 255)))
+                }
+                out.append("paintcheck %-11s %s tiled/dense differ: %d px, by up to %d\n".format(name, if (worst <= 2) "PASS" else if (name == "selection") "known" else "FAIL", off, worst))
+            }
+            File(app.filesDir, "paintcheck.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } catch (t: Throwable) {
+            Log.e(TAG, "paintcheck failed", t)
+            out.append("paintcheck: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    private fun checkCase(name: String, side: Int): Bitmap {
+        val engine = DrawingEngine(side, side)
+        engine.backgroundColor = 0xFFF3EEE4.toInt()
+        val session = DrawingSession("lab", "Paint check", engine, History())
+        session.view.setViewport(side, side)
+        session.view.pan(side / 2f, side / 2f)
+        session.presets = BrushLibrary.defaults
+        session.assist = 0f
+        session.quickShapeEnabled = false
+        val lab = Lab(session, engine)
+        val layer = engine.layers.first()
+        engine.selectLayer(layer.id)
+        lab.block(60f, 100f, 180f, 280f, 0xFF1F4E9C.toInt())
+        lab.block(240f, 100f, 180f, 280f, 0xFFF2C14E.toInt())
+        session.color = 0xFFC8102E.toInt()
+        val oil = { size: Float -> lab.lib("rp-oil-round", size) }
+        oil(48f)
+        val mid = side / 2f
+        when (name) {
+            "selection" -> {
+                val clip = android.graphics.Path().apply { addOval(100f, 120f, 400f, 360f, android.graphics.Path.Direction.CW) }
+                engine.setSelection(android.graphics.Region().apply { setPath(clip, android.graphics.Region(0, 0, side, side)) })
+            }
+            "alpha-lock" -> layer.alphaLock = true
+            "symmetry" -> { engine.symmetryX = true; engine.symmetryY = true; engine.symmetryLocked = true }
+            "radial" -> { engine.symmetryRadial = 6; engine.symmetryMirror = true; engine.symmetryLocked = true }
+            "pattern" -> engine.patternMode = 2
+            "sample-all" -> {
+                engine.selectLayer(engine.newLayer(name = "over").id)
+                lab.lib("rp-oil-round", 48f) { it.copy(sampleAll = true) }
+            }
+            "mask" -> { engine.addMask(layer); layer.editMask = true; session.color = 0xFF000000.toInt() }
+        }
+        when (name) {
+            "tiny" -> for (k in 0 until 8) {
+                oil(3f + k * 2f)
+                lab.stroke(20f, 60f + k * 48f, side - 20f, 80f + k * 48f, wave = 14f)
+            }
+            "symmetry", "radial" -> {
+                lab.stroke(mid - 8f, mid - 10f, side - 60f, 60f)
+                lab.stroke(mid + 40f, mid + 6f, mid + 160f, mid + 30f)
+            }
+            else -> {
+                lab.stroke(-20f, 180f, side + 20f, 200f, wave = 20f)
+                lab.lib("rp-smear", 60f) { it.copy(sampleAll = name == "sample-all") }
+                lab.stroke(120f, -10f, 330f, side + 10f, wave = 20f)
+                if (name == "undo") {
+                    oil(70f)
+                    lab.stroke(40f, 420f, 460f, 80f)
+                    session.undo()
+                    session.runCommands()
+                }
+            }
+        }
+        session.runCommands()
+        engine.compositeAll()
+        return engine.flatten()
     }
 
     /** Four hand-like strokes with each of a dozen non-pen presets: start, lift and variety. */
