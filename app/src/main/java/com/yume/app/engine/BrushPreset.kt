@@ -132,7 +132,9 @@ data class BrushPreset(
      * end at different widths, so a stroke's edges are ragged and broken
      * rather than a clean line.
      */
-    val roughEdges: Float = 0f
+    val roughEdges: Float = 0f,
+    /** A second tip that decides where the paint shows (dual brush), or null. */
+    val dual: DualTip? = null
 ) {
     /** Pens, calligraphy and erasers stay exact; everything else may vary. */
     val penLike: Boolean
@@ -146,6 +148,14 @@ data class BrushPreset(
 
     /** True when the brush uses the wet-bleed engine. */
     val bleeds: Boolean get() = bleed > 0.001f && category != BrushCategory.Eraser
+
+    /**
+     * The second tip, when this brush can use it: brushes that move paint
+     * around (smudge, real paint, wet bleed) have no stroke of their own to
+     * show through it.
+     */
+    val activeDual: DualTip?
+        get() = dual?.takeIf { category != BrushCategory.Smudge && !realPaint && !bleeds }
 
     fun copyForStroke(): BrushPreset = this
 
@@ -203,6 +213,7 @@ data class BrushPreset(
         put("taperOut", taperOut.toDouble())
         put("variety", variety.toDouble())
         put("roughEdges", roughEdges.toDouble())
+        dual?.let { put("dual", it.toJson()) }
     }
 
     companion object {
@@ -268,7 +279,9 @@ data class BrushPreset(
             pigment = o.optBoolean("pigment", base.pigment),
             taperOut = o.f("taperOut", base.taperOut).coerceIn(0f, 1f),
             variety = o.f("variety", base.variety).coerceIn(0f, 1f),
-            roughEdges = o.f("roughEdges", base.roughEdges).coerceIn(0f, 1f)
+            roughEdges = o.f("roughEdges", base.roughEdges).coerceIn(0f, 1f),
+            // Absent means none: a built-in whose second tip was taken off stays so.
+            dual = o.optJSONObject("dual")?.let { DualTip.fromJson(it) }
         )
 
         /** Groups whose brushes are drawing instruments: exact, no variety. */
@@ -857,6 +870,44 @@ object BrushLibrary {
             glow = true, blend = "Add"
         ),
 
+        // ---- Dual brushes: one tip paints through the pattern of a second
+        BrushPreset(
+            id = "dual-dry-ink", group = "Dual Brushes", name = "Dry Ink", size = 46f, hardness = 0.9f,
+            spacing = 0.05f, smoothing = 0.35f, pressureSize = 0.6f, pressureOpacity = 0.15f, rotationMode = 1,
+            dual = DualTip("yume-dry", 1f, size = 1.1f, spacing = 0.11f, scatter = 0.06f, count = 1, sizeJitter = 0.1f, rotationMode = 1)
+        ),
+        BrushPreset(
+            id = "dual-worn-marker", group = "Dual Brushes", name = "Worn Marker", size = 54f, hardness = 0.95f,
+            shapeId = "yume-flat", rotationMode = 1, rotation = 90f,
+            spacing = 0.05f, smoothing = 0.3f, pressureSize = 0.3f, pressureOpacity = 0.15f,
+            dual = DualTip("yume-splatter", 1f, size = 0.8f, spacing = 0.45f, scatter = 0.8f, count = 2, sizeJitter = 0.5f, cutOut = true, amount = 0.9f)
+        ),
+        BrushPreset(
+            id = "dual-sponge", group = "Dual Brushes", name = "Torn Sponge", size = 90f, hardness = 0.6f, flow = 0.8f,
+            spacing = 0.06f, smoothing = 0.3f, pressureSize = 0.5f, pressureOpacity = 0.5f,
+            dual = DualTip("yume-chalk", 1f, size = 0.3f, spacing = 0.7f, scatter = 1f, count = 3, sizeJitter = 0.6f)
+        ),
+        BrushPreset(
+            id = "dual-leaf-mass", group = "Dual Brushes", name = "Leaf Mass", size = 120f, hardness = 0.7f,
+            spacing = 0.08f, smoothing = 0.2f, pressureSize = 0.5f, pressureOpacity = 0.2f, lumJitter = 0.18f, hueJitter = 0.02f,
+            dual = DualTip("yume-foliage", 1f, size = 0.4f, spacing = 0.4f, scatter = 0.95f, count = 3, sizeJitter = 0.5f)
+        ),
+        BrushPreset(
+            id = "dual-stardust", group = "Dual Brushes", name = "Stardust", size = 110f, hardness = 0.1f,
+            spacing = 0.06f, smoothing = 0.25f, pressureSize = 0.5f, pressureOpacity = 0.3f,
+            dual = DualTip("yume-splatter", 1f, size = 0.55f, spacing = 0.7f, scatter = 1.1f, count = 2, sizeJitter = 0.6f)
+        ),
+        BrushPreset(
+            id = "dual-beads", group = "Dual Brushes", name = "Dotted Line", size = 26f, hardness = 1f,
+            spacing = 0.05f, smoothing = 0.5f, pressureSize = 0.3f, pressureOpacity = 0f,
+            dual = DualTip("", 1f, size = 0.95f, spacing = 1.5f, scatter = 0f, count = 1, sizeJitter = 0f, rotationMode = 0)
+        ),
+        BrushPreset(
+            id = "dual-crumbly-eraser", group = "Erasers", name = "Crumbly Eraser", category = BrushCategory.Eraser,
+            size = 70f, hardness = 0.8f, spacing = 0.06f, smoothing = 0.2f, pressureSize = 0.4f, pressureOpacity = 0.3f,
+            dual = DualTip("yume-chalk", 1f, size = 0.35f, spacing = 0.5f, scatter = 0.9f, count = 3, sizeJitter = 0.6f)
+        ),
+
         // ---- Nature and effects (spray, scatter, colour variation)
         BrushPreset(
             id = "leaf-scatter", group = "Elements", name = "Scattered Leaves", size = 70f, hardness = 0.85f, flow = 0.9f,
@@ -918,7 +969,7 @@ object BrushLibrary {
 
     /** Library groups in display order. */
     val groupOrder = listOf(
-        "Sketching", "Inking", "Calligraphy", "Painting", "Real Paint", "Watercolour", "Acrylic", "Airbrushing", "Textures", "Elements",
+        "Sketching", "Inking", "Calligraphy", "Painting", "Real Paint", "Watercolour", "Acrylic", "Airbrushing", "Dual Brushes", "Textures", "Elements",
         "Erasers", "Blending", "Imported", "Custom"
     )
 

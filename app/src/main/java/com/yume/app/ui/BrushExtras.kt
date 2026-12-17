@@ -127,6 +127,9 @@ private fun renderStroke(preset: BrushPreset, color: Int, w: Int, h: Int): Bitma
         xs[i] = w * (0.08f + 0.84f * t)
         ys[i] = h * (0.5f + 0.28f * sin(t * 2f * Math.PI.toFloat()))
     }
+    // The second tip of a dual brush, laid along the same curve.
+    val dual = preset.activeDual?.let { d -> com.yume.app.engine.DualMask().also { it.begin(d) } }
+    val reach = android.graphics.Rect()
     var travelled = 0f
     var next = 0f
     for (i in 1 until n) {
@@ -157,9 +160,14 @@ private fun renderStroke(preset: BrushPreset, color: Int, w: Int, h: Int): Bitma
             if (angle != 0f) c.rotate(angle, x + jx, y + jy)
             c.drawBitmap(dab, null, RectF(x + jx - half, y + jy - half, x + jx + half, y + jy + half), paint)
             c.restoreToCount(save)
+            dual?.advance(x, y, size, Math.toDegrees(atan2(ys[i] - ys[i - 1], xs[i] - xs[i - 1]).toDouble()).toFloat(), 45f) { dx, dy, ds, da ->
+                dual.stamp(dx, dy, ds, da, reach)
+            }
             next += step
         }
     }
+    dual?.modulate(out)
+    dual?.release()
     return out
 }
 

@@ -190,6 +190,14 @@ object YumeHarness {
                     out.append(scoreHistory16k(app))
                 } else if (only == "sunset" || only == "sunsetdraft") {
                     out.append(ScenePainter.paintSunset(app, save = only == "sunset"))
+                } else if (only == "textlab") {
+                    out.append(TextLab.sheet(app))
+                } else if (only == "textcheck") {
+                    out.append(TextLab.check(app))
+                } else if (only == "fontlab") {
+                    out.append(FontLab.run(app))
+                } else if (only == "duallab") {
+                    out.append(PaintLab.dual(app))
                 } else if (only == "paintlab") {
                     out.append(PaintLab.run(app))
                 } else if (only == "pressurelab") {
@@ -3504,7 +3512,7 @@ object YumeHarness {
                 val tv = session.transformValues()?.joinToString(",") ?: "none"
                 return engine.layers.joinToString("|") { hashLayer(it) } +
                     " sel=$sel guides=${engine.guides.toJson()} sym=${engine.symmetryXPos},${engine.symmetryYPos}" +
-                    " t=$tv hist=${session.history.totalCount} text=${session.textRequest.value?.joinToString()}"
+                    " t=$tv hist=${session.history.totalCount} text=${session.text.spec}"
             }
             val before = state()
             session.pushInput(InputEvent.Down(0, 200f, 200f, 1f, 0f, false, false))

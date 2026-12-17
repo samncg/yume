@@ -18,6 +18,8 @@ data class LayerUi(
     val hasMask: Boolean = false,
     val maskEnabled: Boolean = true,
     val editingMask: Boolean = false,
+    /** A text layer: its words can be edited. */
+    val isText: Boolean = false,
     val maskThumb: Bitmap? = null,
     val expanded: Boolean = true,
     /** 1 when the row sits inside a group. */
@@ -161,6 +163,11 @@ data class EditorUiState(
     /** The shape being edited (placed, not stamped yet), or null. */
     val shapeEditing: ShapeKind? = null,
     val shapeRoundness: Float = 0f,
+    /** The text being edited, or null. */
+    val textEdit: TextEditUi? = null,
+    /** How the next new text will look. */
+    val textStyle: TextSpec = TextSpec(),
+    val textColorTarget: TextColorTarget = TextColorTarget.Text,
     /** AI background removal: where the tool is (None when closed). */
     val cutOutPhase: DrawingSession.CutOutPhase = DrawingSession.CutOutPhase.None,
     val cutOutModel: com.yume.app.ai.AiModel? = null,

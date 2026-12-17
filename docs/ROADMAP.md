@@ -42,7 +42,9 @@ with those apps (November 2026). Unchecked items are not built yet.
       radial and parallel lines toward a chosen point.
 - [x] **Frame divider**: split the canvas into comic panels with even gutters
       (overlaps with comic tools above).
-- [x] **Text upgrades**: vertical text, outlined text, and more fonts.
+- [x] **Text upgrades**: vertical text, outlined text, imported fonts, 190
+      free fonts in many languages, and text that stays editable, with speech
+      balloons.
 - [x] **More filters**: pixelate, mosaic, glow, lens flare, clouds, and
       "anime background" style colour grading.
 - [x] **Materials library**: tones, patterns and textures to drop onto the
@@ -103,7 +105,7 @@ huge canvases, and a pen-first interface.
 Some code exists for these; check how complete it is before building.
 
 - [ ] Feathering a selection's edge.
-- [ ] Dual-texture brushes (Procreate's dual brush).
+- [x] Dual-texture brushes (Procreate's dual brush).
 - [ ] A global pressure curve that applies to every brush.
 
 ## Known issues

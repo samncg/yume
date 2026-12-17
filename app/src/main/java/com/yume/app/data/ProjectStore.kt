@@ -232,6 +232,7 @@ class ProjectStore(private val context: Context) {
             if (hasMask) o.put("mask", baseOf(id, layer.id, true) ?: "") else o.remove("mask")
             layersJson.put(o)
         }
+        saveFonts(projectDir(id), snap)
         val state = JSONObject().apply {
             put("saveSeq", seq)
             put("logLength", length)
@@ -373,7 +374,13 @@ class ProjectStore(private val context: Context) {
                 dir.deleteRecursively()
                 return null
             }
-            layersJson.put(layerJson(layer, i))
+            // Text stays editable in the copy; stretched unevenly, its pixels are all that is left of it.
+            val even = !scale || kotlin.math.abs(newW.toFloat() / srcW - newH.toFloat() / srcH) < 0.004f * newW / srcW
+            val text = if (!even) null else layer.text?.let {
+                if (scale) it.transformed(newW.toFloat() / srcW, 0f, 0f) else it.transformed(1f, -offsetX.toFloat(), -offsetY.toFloat())
+            }
+            text?.let { com.yume.app.engine.TextFonts.copyInto(dir, listOf(it.font)) }
+            layersJson.put(layerJson(layer.copy(text = text), i))
         }
         val scaleT = 512f / maxOf(newW, newH)
         val thumb = Bitmap.createBitmap(
@@ -607,6 +614,7 @@ class ProjectStore(private val context: Context) {
         val dir = projectDir(id)
         val manifestFile = File(dir, "manifest.json")
         if (!manifestFile.exists()) return null
+        runCatching { com.yume.app.engine.TextFonts.adoptFrom(dir) }
         return runCatching {
             val manifestJson = JSONObject(manifestFile.readText())
             // Crash recovery: a journal written against this manifest's saveSeq
@@ -663,7 +671,8 @@ class ProjectStore(private val context: Context) {
                         maskEnabled = o.optBoolean("maskEnabled", true),
                         groupId = o.optLong("group", 0L),
                         file = if (exists) file else null,
-                        id = o.optLong("id", 0L)
+                        id = o.optLong("id", 0L),
+                        text = com.yume.app.engine.TextSpec.fromJson(o.optJSONObject("text"))
                     )
                 )
             }
@@ -913,6 +922,7 @@ class ProjectStore(private val context: Context) {
                 }
             )
         }
+        saveFonts(dir, snapshot)
         val manifest = JSONObject().apply {
             put("name", snapshot.title)
             put("width", snapshot.width)
@@ -954,6 +964,11 @@ class ProjectStore(private val context: Context) {
         lastSaveComplete = complete
     }
 
+    /** The imported fonts the document's texts use travel with it, so they open editable anywhere. */
+    private fun saveFonts(dir: File, snapshot: com.yume.app.engine.DocumentSnapshot) {
+        runCatching { com.yume.app.engine.TextFonts.copyInto(dir, snapshot.layers.mapNotNull { it.text?.font }) }
+    }
+
     private fun layerJson(
         layer: LayerSnapshotData,
         index: Int,
@@ -976,6 +991,7 @@ class ProjectStore(private val context: Context) {
         if (layer.mask != null || layer.maskFile != null || layer.maskSparse != null) {
             put("mask", maskFile)
         }
+        layer.text?.let { put("text", it.toJson()) }
     }
 
     /** Writes a hidden layer to the swap cache and returns the backing file. */
@@ -1389,6 +1405,7 @@ class ProjectStore(private val context: Context) {
                     put("layer", entry.layerIndex)
                     put("layerId", entry.layerId)
                     put("rect", JSONArray().put(entry.rect.left).put(entry.rect.top).put(entry.rect.right).put(entry.rect.bottom))
+                    entry.text?.let { put("text", it) }
                     put("mask", entry.mask)
                     put("tileSize", entry.tileSize)
                     put("tiles", tilesJson)
@@ -1424,6 +1441,7 @@ class ProjectStore(private val context: Context) {
                     JSONArray().put(entry.rect.left).put(entry.rect.top)
                         .put(entry.rect.right).put(entry.rect.bottom)
                 )
+                entry.text?.let { put("text", it) }
                 put("before", beforeName)
                 put("after", afterName)
             }
@@ -1540,7 +1558,8 @@ class ProjectStore(private val context: Context) {
                         mask = o.optBoolean("mask", false),
                         tiles = tiles,
                         tileSize = o.optInt("tileSize", 0),
-                        layerId = o.optLong("layerId", -1L)
+                        layerId = o.optLong("layerId", -1L),
+                        text = o.optString("text", "").ifEmpty { null }
                     )
                 )
                 continue
@@ -1566,7 +1585,8 @@ class ProjectStore(private val context: Context) {
                     before = before,
                     after = after,
                     mask = o.optBoolean("mask", false),
-                    layerId = o.optLong("layerId", -1L)
+                    layerId = o.optLong("layerId", -1L),
+                    text = o.optString("text", "").ifEmpty { null }
                 )
             )
         }

@@ -19,6 +19,10 @@ object BrushPresetFile {
             list.put(p.toJson())
             BrushAssets.bytes("shapes", p.shapeId)?.let { assets.put("shape:${p.shapeId}", Base64.encodeToString(it, Base64.NO_WRAP)) }
             BrushAssets.bytes("grains", p.grainId)?.let { assets.put("grain:${p.grainId}", Base64.encodeToString(it, Base64.NO_WRAP)) }
+            p.dual?.let { d ->
+                BrushAssets.bytes("shapes", d.shapeId)?.let { assets.put("shape:${d.shapeId}", Base64.encodeToString(it, Base64.NO_WRAP)) }
+                BrushAssets.bytes("grains", d.grainId)?.let { assets.put("grain:${d.grainId}", Base64.encodeToString(it, Base64.NO_WRAP)) }
+            }
         }
         return JSONObject().apply {
             put("format", FORMAT)
@@ -59,6 +63,12 @@ object BrushPresetFile {
                     // Asset ids pass through the same sanitiser as the files.
                     shapeId = p.shapeId.filter { it.isLetterOrDigit() || it == '-' }.take(40),
                     grainId = p.grainId.filter { it.isLetterOrDigit() || it == '-' }.take(40),
+                    dual = p.dual?.let { d ->
+                        d.copy(
+                            shapeId = d.shapeId.filter { it.isLetterOrDigit() || it == '-' }.take(40),
+                            grainId = d.grainId.filter { it.isLetterOrDigit() || it == '-' }.take(40)
+                        )
+                    },
                     group = if (p.group.isEmpty() || p.group == "Custom") "Imported" else p.group
                 )
             )

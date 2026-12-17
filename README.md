@@ -44,8 +44,9 @@ glass, and every gesture, button and default can be changed in Settings.
 ### Brushes
 <img src="docs/images/brush-studio.jpg" alt="Brush Studio" width="900">
 
-- 94 built-in brushes in groups: sketching, inking, calligraphy, painting,
-  acrylic, airbrushing, textures, watercolour, elements, erasers and blenders.
+- 108 built-in brushes in groups: sketching, inking, calligraphy, painting,
+  acrylic, airbrushing, dual brushes, textures, watercolour, elements, erasers
+  and blenders.
 - **Brush Studio** with a live stroke preview: size, opacity, flow, hardness,
   spacing, grain, jitter, pressure curves, tilt, velocity, colour dynamics, wet
   edges, wet mix and blend mode.
@@ -53,6 +54,8 @@ glass, and every gesture, button and default can be changed in Settings.
   Paint (`.sut`, `.sutg`) and GIMP (`.gbr`) brushes, several files at once.
 - The hover cursor is the exact first dab of your stroke: shape, angle, size at
   the lightest pressure and blend mode.
+- **Dual brushes**: one tip paints through the pattern of a second one, from
+  the built-in tips, any other brush or your own image.
 - **Wet bleed** watercolour blenders that let colours run into each other.
 - Favourites, recents, and any brush (imported ones too) as your default.
 
@@ -109,9 +112,21 @@ glass, and every gesture, button and default can be changed in Settings.
   modes;
   a paint bucket that closes gaps in line art, follows a reference layer and
   sets its threshold as you drag; a clone tool that paints with pixels
-  copied from another spot; gradient, liquify and text; a colour picker
+  copied from another spot; gradient and liquify; a colour picker
   (tap the canvas to take its colour); and shapes that stay
   editable (resize, rotate, move, round the corners) until you apply them.
+- **Text that stays editable**: tap a text to change its words, font, size,
+  colour or outline, at any time, even after the artwork was saved. Vertical
+  and curved text, letter and line spacing, and your own `.ttf` and `.otf`
+  fonts.
+- **190 free fonts for lettering**, 39 of them Japanese, and others for Korean,
+  Chinese, Cyrillic, Greek, Arabic, Hebrew, Thai, Hindi and more. Each one
+  downloads once, when you pick it, from the
+  [Google Fonts collection](https://github.com/google/fonts) (all under the SIL
+  Open Font License), and works offline from then on.
+- **Speech balloons** that fit themselves around the words: speech, thought,
+  shout, whisper, shaky and caption shapes, with up to four tails you drag to
+  point and bend.
 - Adjustments: hue, saturation, brightness, blur, noise, sharpen, motion blur,
   curves, levels, colour balance, gradient map, posterize and threshold, plus
   bloom, glow, glitch, halftone, chromatic aberration, mosaic, lens flare,

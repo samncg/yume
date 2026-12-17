@@ -102,6 +102,118 @@ object PaintLab {
     }
 
     /**
+     * Dual brushes: a sheet of every built-in one (`files/duallab.png`), then
+     * checks: tiled and dense layers alike, undo, and the speed of a stroke.
+     */
+    fun dual(app: YumeApp): String {
+        val out = StringBuilder()
+        val w = 2000
+        val h = 1500
+        val old = TileStoreConfig.useSparseLayers
+        val px = arrayOfNulls<IntArray>(2)
+        try {
+            for (sparse in listOf(true, false)) {
+                TileStoreConfig.useSparseLayers = sparse
+                val engine = DrawingEngine(w, h)
+                engine.backgroundColor = -1
+                val session = DrawingSession("dl", "DL", engine, History())
+                session.view.setViewport(w, h)
+                session.view.pan(w / 2f, h / 2f)
+                session.assist = 0f
+                session.quickShapeEnabled = false
+                val lab = Lab(session, engine)
+                val list = BrushLibrary.defaults.filter { it.dual != null }
+                list.forEachIndexed { i, p ->
+                    val y = 110f + i * 190f
+                    if (p.category == BrushCategory.Eraser) {
+                        lab.lib("marker", 130f) { it.copy(pressureSize = 0f) }
+                        session.color = 0xFF3A6EA5.toInt()
+                        session.runCommands()
+                        lab.stroke(80f, y, 1900f, y, wave = 0f)
+                    }
+                    lab.lib(p.id, p.size)
+                    session.color = 0xFF20242C.toInt()
+                    session.runCommands()
+                    lab.stroke(80f, y, 1000f, y, wave = 40f)
+                    lab.lib(p.id, p.size) { it.copy(opacity = 0.5f) }
+                    session.color = 0xFFB03A48.toInt()
+                    session.runCommands()
+                    lab.stroke(1080f, y - 40f, 1900f, y + 40f, wave = 20f)
+                    lab.stroke(1080f, y + 40f, 1900f, y - 40f, wave = 20f)
+                }
+                engine.compositeAll()
+                val shown = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(shown)
+                c.drawColor(-1)
+                c.drawBitmap(engine.layers[0].tiles.copyAll(), 0f, 0f, null)
+                px[if (sparse) 0 else 1] = IntArray(w * h).also { shown.getPixels(it, 0, w, 0, 0, w, h) }
+                if (sparse) File(app.filesDir, "duallab.png").outputStream().use { shown.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                var guard = 0
+                while (session.history.canUndo && guard++ < 200) { session.undo(); session.runCommands() }
+                val left = engine.layers[0].tiles.copyAll().let { b -> IntArray(w * h).also { b.getPixels(it, 0, w, 0, 0, w, h) } }.count { it ushr 24 != 0 }
+                out.append("duallab ${if (sparse) "tiled" else "dense"}: ${list.size} brushes, undo ${if (left == 0) "PASS" else "FAIL ($left px left)"}\n")
+            }
+            var off = 0
+            var worst = 0
+            for (i in px[0]!!.indices) {
+                val a = px[0]!![i]
+                val b = px[1]!![i]
+                if (a == b) continue
+                off++
+                for (s in intArrayOf(0, 8, 16)) worst = maxOf(worst, kotlin.math.abs((a shr s and 255) - (b shr s and 255)))
+            }
+            val rows = IntArray(h / 190 + 1)
+            for (i in px[0]!!.indices) if (px[0]!![i] != px[1]!![i]) rows[i / w / 190]++
+            if (off > 0) out.append("duallab differing px per brush: ${rows.joinToString()}\n")
+            out.append("duallab tiled = dense: ${if (worst <= 2) "PASS" else "FAIL"} ($off px differ, worst $worst)\n")
+            // An eraser only ever takes paint away, also where its second tip did not go.
+            for (sparse in listOf(true, false)) for (second in listOf(false, true)) {
+                TileStoreConfig.useSparseLayers = sparse
+                val engine = DrawingEngine(1000, 500)
+                val session = DrawingSession("de", "DE", engine, History())
+                session.view.setViewport(1000, 500)
+                session.view.pan(500f, 250f)
+                session.assist = 0f
+                session.quickShapeEnabled = false
+                val lab = Lab(session, engine)
+                fun alpha() = engine.layers[0].tiles.copyAll().let { b -> IntArray(500000).also { b.getPixels(it, 0, 1000, 0, 0, 1000, 500) } }
+                lab.lib("marker", 130f) { it.copy(pressureSize = 0f) }
+                session.color = 0xFF3A6EA5.toInt()
+                session.runCommands()
+                lab.stroke(80f, 250f, 900f, 250f, wave = 0f)
+                val before = alpha()
+                lab.lib("dual-crumbly-eraser", 70f) { if (second) it else it.copy(dual = null, opacity = 0.5f) }
+                lab.stroke(80f, 250f, 900f, 250f, wave = 40f)
+                val after = alpha()
+                var more = 0
+                var most = 0
+                for (i in after.indices) {
+                    val d = (after[i] ushr 24) - (before[i] ushr 24)
+                    if (d > 0) more++
+                    most = maxOf(most, d)
+                }
+                out.append("duallab eraser ${if (sparse) "tiled" else "dense"} ${if (second) "dual" else "half"}: ${if (most <= 1) "PASS" else "FAIL"} ($more px gained paint, by up to $most)\n")
+            }
+            TileStoreConfig.useSparseLayers = true
+            for (size in listOf(46f, 150f, 400f)) for (on in listOf(false, true)) {
+                val engine = DrawingEngine(4096, 4096)
+                val session = DrawingSession("db", "DB", engine, History())
+                session.view.setViewport(4096, 4096)
+                session.view.pan(2048f, 2048f)
+                session.assist = 0f
+                val lab = Lab(session, engine)
+                lab.lib("dual-dry-ink", size) { if (on) it else it.copy(dual = null) }
+                val t = System.nanoTime()
+                lab.stroke(300f, 1500f, 3800f, 2500f, wave = 300f)
+                out.append("duallab speed ${size.toInt()} px ${if (on) "dual " else "plain"}: %.1f ms per 1000 px\n".format((System.nanoTime() - t) / 1e6 / 3.7))
+            }
+        } finally {
+            TileStoreConfig.useSparseLayers = old
+        }
+        return out.toString()
+    }
+
+    /**
      * How fast the real-paint brushes keep up with a quick pen on a big canvas:
      * one long wavy stroke, sampled every 25 px (about 6000 px/s at 240 Hz),
      * over paint that is already there. `ms/kpx` is painting time per 1000 px

@@ -87,6 +87,7 @@ class EditorController(
                 layer.reference = data.reference
                 layer.locked = data.locked
                 layer.clipping = data.clipping
+                layer.text = data.text
                 layer.adoptMask(data.mask, data.maskFile)
                 layer.maskEnabled = data.maskEnabled
             }

@@ -21,6 +21,7 @@ class YumeApp : Application() {
         super.onCreate()
         MemoryBudget.configure(getSystemService(ActivityManager::class.java))
         com.yume.app.engine.BrushAssets.root = filesDir
+        com.yume.app.engine.TextFonts.root = filesDir
         runCatching { com.yume.app.engine.BuiltinBrushAssets.ensure(filesDir) }
         // Tile caches are scratch: anything left over is from a crash.
         com.yume.app.engine.TileCache.removeStale(cacheDir)

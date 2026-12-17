@@ -98,7 +98,20 @@ private val GUIDE = listOf(
             GuideItem("Long-press a brush", "Add it to (or remove it from) ★ Favorites"),
             GuideItem("Recent", "The brushes you painted with last"),
             GuideItem("More settings → Import brushes…", "Procreate .brush / .brushset, Photoshop .abr, Clip Studio .sut / .sutg, GIMP .gbr, images; several files at once"),
+            GuideItem("More settings → Dual brush", "Give a brush a second tip: paint shows only where that tip goes, or everywhere but there"),
             GuideItem("Side rail sliders", "Brush size and opacity; drag the rail by its handle to move it")
+        )
+    ),
+    GuideSection(
+        "Text and speech balloons",
+        listOf(
+            GuideItem("Tap with the Text tool", "Add a text, or open the one under your finger; it stays editable, also after saving"),
+            GuideItem("Drag the text, its corners, the top dot", "Move, resize and turn it; drag the side dot to make lines break by themselves"),
+            GuideItem("Text panel → Balloon", "Speech, thought, shout, whisper and more; it fits itself around the words"),
+            GuideItem("Drag a tail's orange tip", "Point it at who is speaking; the small dot halfway bends it"),
+            GuideItem("Text panel → More fonts…", "190 free fonts for Japanese and over 20 other languages; each downloads once when you tap it"),
+            GuideItem("Text panel → Import…", "Use your own .ttf and .otf fonts"),
+            GuideItem("Layers → Turn into pixels", "Paint on a text as on any layer (its words can no longer be edited)")
         )
     ),
     GuideSection(
@@ -232,7 +245,8 @@ private val TUTORIAL = listOf(
         listOf(
             "Fill: tap an area; tolerance and 'current layer only' are in its settings. Gradient: drag from start to end.",
             "Shape draws lines, rectangles, ellipses, polygons and stars with the current brush. Liquify pushes, twirls, pinches and restores.",
-            "Text: tap where it goes, type, pick a font and size. Tap a tool again for its settings; with one tool's settings open, other tools open theirs."
+            "Text: tap where it goes and type. Tap a text again to change it, at any time. Balloon puts it in a speech balloon; drag the tail's tip to point it.",
+            "Tap a tool again for its settings; with one tool's settings open, other tools open theirs."
         )
     ),
     TutorialStep(
