@@ -44,6 +44,15 @@ class TextArt(val spec: TextSpec) {
         // Hinting moves letters to whole pixels, which shows when a text is turned or resized.
         hinting = Paint.HINTING_OFF
         isLinearText = true
+        // Kanji, hanzi and hanja share their codes but not their shapes, and
+        // lines break by each language's own rules: the words say which it is.
+        when (FontLang.of(spec.text)) {
+            FontLang.Japanese -> textLocale = java.util.Locale.JAPAN
+            FontLang.Korean -> textLocale = java.util.Locale.KOREA
+            FontLang.ChineseSimplified -> textLocale = java.util.Locale.SIMPLIFIED_CHINESE
+            FontLang.ChineseTraditional -> textLocale = java.util.Locale.TRADITIONAL_CHINESE
+            else -> {}
+        }
     }
     private val fm = paint.fontMetrics
 

@@ -109,7 +109,8 @@ private val GUIDE = listOf(
             GuideItem("Drag the text, its corners, the top dot", "Move, resize and turn it; drag the side dot to make lines break by themselves"),
             GuideItem("Text panel → Balloon", "Speech, thought, shout, whisper and more; it fits itself around the words"),
             GuideItem("Drag a tail's orange tip", "Point it at who is speaking; the small dot halfway bends it"),
-            GuideItem("Text panel → Import font…", "Use your own .ttf and .otf fonts"),
+            GuideItem("Text panel → More fonts…", "190 free fonts for Japanese and over 20 other languages; each downloads once when you tap it"),
+            GuideItem("Text panel → Import…", "Use your own .ttf and .otf fonts"),
             GuideItem("Layers → Turn into pixels", "Paint on a text as on any layer (its words can no longer be edited)")
         )
     ),

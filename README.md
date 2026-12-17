@@ -119,6 +119,11 @@ glass, and every gesture, button and default can be changed in Settings.
   colour or outline, at any time, even after the artwork was saved. Vertical
   and curved text, letter and line spacing, and your own `.ttf` and `.otf`
   fonts.
+- **190 free fonts for lettering**, 39 of them Japanese, and others for Korean,
+  Chinese, Cyrillic, Greek, Arabic, Hebrew, Thai, Hindi and more. Each one
+  downloads once, when you pick it, from the
+  [Google Fonts collection](https://github.com/google/fonts) (all under the SIL
+  Open Font License), and works offline from then on.
 - **Speech balloons** that fit themselves around the words: speech, thought,
   shout, whisper, shaky and caption shapes, with up to four tails you drag to
   point and bend.

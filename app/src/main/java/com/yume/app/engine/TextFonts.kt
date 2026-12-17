@@ -12,7 +12,7 @@ import java.security.MessageDigest
  */
 object TextFonts {
     /** [id] is what [TextSpec.font] holds. */
-    data class Entry(val id: String, val label: String, val imported: Boolean = false)
+    data class Entry(val id: String, val label: String, val imported: Boolean = false, val added: Long = 0L)
 
     const val FILE_PREFIX = "file:"
 
@@ -31,7 +31,38 @@ object TextFonts {
         Entry("sans-serif-smallcaps", "Small caps")
     )
 
-    private val faces = HashMap<String, Typeface?>()
+    /** One imported font; [weights] when the file holds every weight itself (a variable font). */
+    private class Face(val file: File, val plain: Typeface, val weights: Boolean) {
+        val heavy: Typeface by lazy { if (weights) at(700) ?: plain else plain }
+        private fun at(w: Int) = weighted(file, w)
+    }
+
+    private val faces = HashMap<String, Face>()
+
+    private fun weighted(f: File, w: Int): Typeface? = runCatching {
+        Typeface.Builder(f).setFontVariationSettings("'wght' $w").setWeight(w).build()
+    }.getOrNull()
+
+    /** True when the font file has a weight axis: without being told, it may show its thinnest. */
+    private fun hasWeights(f: File): Boolean = runCatching {
+        java.io.RandomAccessFile(f, "r").use { r ->
+            r.seek(4)
+            val tables = r.readUnsignedShort()
+            for (i in 0 until tables) {
+                r.seek(12L + 16 * i)
+                if (r.readInt() != 0x66766172) continue // "fvar"
+                r.readInt()
+                val at = r.readInt().toLong() and 0xFFFFFFFFL
+                r.seek(at + 4)
+                val axes = at + r.readUnsignedShort()
+                r.readUnsignedShort()
+                val count = r.readUnsignedShort()
+                val size = r.readUnsignedShort()
+                return@use (0 until count).any { k -> r.seek(axes + k * size); r.readInt() == 0x77676874 } // "wght"
+            }
+            false
+        }
+    }.getOrDefault(false)
 
     private fun dir(): File? = root?.let { File(it, "fonts").apply { mkdirs() } }
 
@@ -41,7 +72,7 @@ object TextFonts {
     /** The imported fonts, by name. Files are "<hash>_<name>.ttf". */
     fun imported(): List<Entry> = dir()?.listFiles().orEmpty()
         .filter { it.isFile && '_' in it.name }
-        .map { Entry(FILE_PREFIX + it.name.substringBefore('_'), it.nameWithoutExtension.substringAfter('_'), true) }
+        .map { Entry(FILE_PREFIX + it.name.substringBefore('_'), it.nameWithoutExtension.substringAfter('_'), true, it.lastModified()) }
         .sortedBy { it.label.lowercase() }
 
     fun label(id: String): String =
@@ -92,9 +123,13 @@ object TextFonts {
     }
 
     @Synchronized
-    private fun base(hash: String): Typeface? {
-        if (faces.containsKey(hash)) return faces[hash]
-        val t = fileOf(hash)?.let { f -> runCatching { Typeface.Builder(f).build() }.getOrNull() }
+    private fun face(hash: String): Face? {
+        faces[hash]?.let { return it }
+        val t = fileOf(hash)?.let { f ->
+            val weights = hasWeights(f)
+            val plain = (if (weights) weighted(f, 400) else null) ?: runCatching { Typeface.Builder(f).build() }.getOrNull()
+            plain?.let { Face(f, it, weights) }
+        }
         // A missing file is looked for again: opening its document may bring it.
         if (t != null) faces[hash] = t
         return t
@@ -108,7 +143,9 @@ object TextFonts {
             else -> Typeface.NORMAL
         }
         if (id.startsWith(FILE_PREFIX)) {
-            return Typeface.create(base(id.removePrefix(FILE_PREFIX)) ?: Typeface.SANS_SERIF, style)
+            val f = face(id.removePrefix(FILE_PREFIX)) ?: return Typeface.create(Typeface.SANS_SERIF, style)
+            if (f.weights) return Typeface.create(if (bold) f.heavy else f.plain, if (bold) 700 else 400, italic)
+            return Typeface.create(f.plain, style)
         }
         return Typeface.create(id, style)
     }
@@ -134,6 +171,9 @@ object TextFonts {
             runCatching { import(f.readBytes(), f.name.substringAfter('_')) }
         }
     }
+
+    /** The file of an imported font (for checks). */
+    internal fun file(id: String): File? = fileOf(id.removePrefix(FILE_PREFIX))
 
     const val MAX_FONT_BYTES = 40L * 1024 * 1024
 }

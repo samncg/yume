@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -132,7 +133,7 @@ fun TextPanel(
         if (!typing) PanelHeader(if (edit == null) "New text" else if (s.balloon != null) "Speech balloon" else "Text", onClose)
         if (edit != null) {
             Words(state, session, typing)
-            if (edit.fontMissing && !typing) PanelTip("This text's font is not on this device. Import it again (Font) to get its look back.")
+            if (edit.fontMissing && !typing) PanelTip("This text's font is not on this device. Get it again under Font to have its look back.")
         } else {
             PanelTip("Tap the canvas to add text, or tap a text to change it. These settings are for the next one.")
         }
@@ -193,6 +194,15 @@ private fun FontTab(s: TextSpec, state: EditorUiState, session: DrawingSession, 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var imported by remember { mutableStateOf(TextFonts.imported()) }
+    val arrived by com.yume.app.engine.FontDownloads.installed.collectAsState()
+    LaunchedEffect(arrived) { imported = TextFonts.imported() }
+    var browsing by rememberSaveable { mutableStateOf(false) }
+    var allFonts by rememberSaveable { mutableStateOf(false) }
+    if (browsing) FontBrowser(
+        words = s.text, current = s.font,
+        onPick = { id -> session.updateText { it.copy(font = id) } },
+        onClose = { browsing = false; imported = TextFonts.imported() }
+    )
     var note by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
@@ -227,21 +237,28 @@ private fun FontTab(s: TextSpec, state: EditorUiState, session: DrawingSession, 
         }
     }
     PanelSection("Font") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("More fonts…") { browsing = true }
+            SmallButton("Import…") { note = null; picker.launch(arrayOf("font/*", "application/x-font-ttf", "application/x-font-otf", "application/octet-stream", "*/*")) }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (f in TextFonts.SYSTEM + imported) {
+            // A long list is folded: the newest few, and the one in use.
+            val few = if (allFonts || imported.size <= 9) imported else {
+                val newest = imported.sortedByDescending { it.added }.take(6).toSet()
+                imported.filter { it in newest || it.id == s.font }
+            }
+            for (f in TextFonts.SYSTEM + few) {
                 val family = remember(f.id) { FontFamily(TextFonts.typeface(f.id)) }
                 ChoiceChip(f.label, s.font == f.id, family) { session.updateText { it.copy(font = f.id) } }
             }
+            if (imported.size > 9) SmallButton(if (allFonts) "Show fewer" else "Show all ${imported.size}") { allFonts = !allFonts }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("Import font…") { note = null; picker.launch(arrayOf("font/*", "application/x-font-ttf", "application/x-font-otf", "application/octet-stream", "*/*")) }
-            if (s.font.startsWith(TextFonts.FILE_PREFIX) && imported.any { it.id == s.font }) {
-                SmallButton("Remove font") {
-                    val id = s.font
-                    session.updateText { it.copy(font = TextFonts.SYSTEM[0].id) }
-                    TextFonts.remove(id)
-                    imported = TextFonts.imported()
-                }
+        if (s.font.startsWith(TextFonts.FILE_PREFIX) && imported.any { it.id == s.font }) Row {
+            SmallButton("Remove ${TextFonts.label(s.font)}") {
+                val id = s.font
+                session.updateText { it.copy(font = TextFonts.SYSTEM[0].id) }
+                TextFonts.remove(id)
+                imported = TextFonts.imported()
             }
         }
         note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = YumeColors.textDim) }

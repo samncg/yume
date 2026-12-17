@@ -194,6 +194,8 @@ object YumeHarness {
                     out.append(TextLab.sheet(app))
                 } else if (only == "textcheck") {
                     out.append(TextLab.check(app))
+                } else if (only == "fontlab") {
+                    out.append(FontLab.run(app))
                 } else if (only == "duallab") {
                     out.append(PaintLab.dual(app))
                 } else if (only == "paintlab") {
