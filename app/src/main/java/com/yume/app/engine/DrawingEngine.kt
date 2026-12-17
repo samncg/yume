@@ -631,7 +631,8 @@ class DrawingEngine(val width: Int, val height: Int) {
             clipping = src.clipping,
             maskTiles = maskCopy,
             maskEnabled = src.maskEnabled,
-            groupId = src.groupId
+            groupId = src.groupId,
+            text = src.text
         )
         layers.add(i + 1, copy)
         activeIndex = i + 1
@@ -2324,7 +2325,16 @@ class DrawingEngine(val width: Int, val height: Int) {
 
     // ------------------------------------------------------------ structural
 
-    fun snapshotState(): DocumentState = DocumentState(
+    /** Called before the structure is recorded: an open text edit is finished first. */
+    var beforeSnapshot: (() -> Unit)? = null
+
+    fun snapshotState(): DocumentState {
+        beforeSnapshot?.invoke()
+        return stateNow()
+    }
+
+    /** The structure as it is, without finishing anything. */
+    internal fun stateNow(): DocumentState = DocumentState(
         layers = layers.map { LayerState(it, it.props()) },
         groups = groups.map { it.snapshot() },
         activeIndex = activeIndex,

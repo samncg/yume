@@ -12,7 +12,9 @@ enum class EditKind {
     Stroke, Erase, LayerAdd, LayerDelete, LayerMerge, LayerDuplicate,
     LayerClear, LayerOrder, LayerFill, LayerMask, Opacity, Transform, Adjust, Import,
     /** Animation: frames, cels and their timing. */
-    Timeline
+    Timeline,
+    /** The words or look of a text layer. */
+    Text
 }
 
 
@@ -33,6 +35,12 @@ sealed class HistoryAction {
     abstract val kind: EditKind
     /** Layer this edit belongs to, or -1 for structural edits. */
     open val layerId: Long get() = -1L
+
+    /**
+     * What this pixel edit did to its layer's text ([Layer.text]), put back
+     * and redone with the pixels. Null when it did nothing to it.
+     */
+    var text: TextChange? = null
     abstract fun undo(engine: DrawingEngine)
     abstract fun redo(engine: DrawingEngine)
 
@@ -48,6 +56,36 @@ sealed class HistoryAction {
         fun bumpCounterTo(id: Long) {
             if (id >= nextId) nextId = id + 1
         }
+    }
+}
+
+/** A text layer's words before and after a step; null words: the layer is plain pixels. */
+class TextChange(
+    val before: TextSpec?,
+    val after: TextSpec?,
+    val nameBefore: String,
+    val nameAfter: String
+) {
+    fun apply(layer: Layer, undo: Boolean) {
+        layer.text = if (undo) before else after
+        layer.name = if (undo) nameBefore else nameAfter
+    }
+
+    fun toJson(): String = org.json.JSONObject().apply {
+        before?.let { put("before", it.toJson()) }
+        after?.let { put("after", it.toJson()) }
+        put("nameBefore", nameBefore)
+        put("nameAfter", nameAfter)
+    }.toString()
+
+    companion object {
+        fun parse(s: String?): TextChange? = if (s.isNullOrEmpty()) null else runCatching {
+            val o = org.json.JSONObject(s)
+            TextChange(
+                TextSpec.fromJson(o.optJSONObject("before")), TextSpec.fromJson(o.optJSONObject("after")),
+                o.optString("nameBefore", "Text"), o.optString("nameAfter", "Text")
+            )
+        }.getOrNull()
     }
 }
 
@@ -87,11 +125,13 @@ class PixelAction(
     override fun undo(engine: DrawingEngine) {
         val layer = engine.layerById(layerId) ?: return
         engine.blitRegion(layer, rect, before, mask)
+        text?.apply(layer, undo = true)
     }
 
     override fun redo(engine: DrawingEngine) {
         val layer = engine.layerById(layerId) ?: return
         engine.blitRegion(layer, rect, after, mask)
+        text?.apply(layer, undo = false)
     }
 }
 
@@ -360,7 +400,11 @@ class History(
         changed()
     }
 
+    /** Sees every new step before it is kept. */
+    var onPush: ((HistoryAction) -> Unit)? = null
+
     fun push(action: HistoryAction) {
+        onPush?.invoke(action)
         streamIfLarge(action)
         undoStack.addLast(action)
         bytes += action.bytes

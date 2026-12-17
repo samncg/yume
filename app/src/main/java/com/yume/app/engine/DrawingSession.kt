@@ -86,7 +86,9 @@ data class LayerSnapshotData(
     val maskSparse: TileStore? = null,
     /** The layer's live store (dense or sparse), for whole-document copies. */
     val store: TileStore? = null,
-    val maskStore: TileStore? = null
+    val maskStore: TileStore? = null,
+    /** A text layer's words and look, so it opens editable. */
+    val text: TextSpec? = null
 )
 
 /** Frames a new animation starts with (one second at 12 fps). */
@@ -183,7 +185,9 @@ data class PersistedHistoryEntry(
     /** The layer's id (pixel steps), so a restored step finds its layer even if the order changed. */
     val layerId: Long = -1L,
     /** The step's files are already on disk from an earlier save: only its record is rewritten. */
-    val reused: Boolean = false
+    val reused: Boolean = false,
+    /** What the step did to its layer's text ([TextChange]), as JSON. */
+    val text: String? = null
 )
 
 /** One changed tile of a persisted step; a null crop means the tile was empty. */
@@ -239,6 +243,24 @@ class DrawingSession(
     @Volatile var sceneAccent: Int = 0xFF6FA8E8.toInt()
     /** Screen pixels per dp, for the size of the handles. */
     internal var sceneDp = android.content.res.Resources.getSystem().displayMetrics.density
+
+    /** Text layers and speech balloons: made and edited in place. */
+    internal val text = TextEditor(
+        engine = engine,
+        scale = { view.scale },
+        dp = { sceneDp },
+        push = { history.push(it) },
+        pushStructure = { before, label, kind -> pushStructural(before, label, kind) },
+        changed = { requestState() }
+    )
+    /** The touch that moves a handle of the open text, or the text itself. */
+    private var textGrab = 0
+    private var textMoved = false
+    private var textGrabX = 0f
+    private var textGrabY = 0f
+    /** Which of the text's colours a colour picked now belongs to. */
+    @Volatile var textColorTarget = TextColorTarget.Text
+        private set
     private val sceneOverlay = SceneOverlay { wakeListener?.invoke() }
     private val sceneGizmo = SceneGizmo()
     internal val sceneEditor = SceneEditor(
@@ -633,6 +655,8 @@ class DrawingSession(
         view.setDocument(engine.width, engine.height)
         engine.ensureLayer()
         history.onChanged = { requestState() }
+        history.onPush = { noteTextPixels(it) }
+        engine.beforeSnapshot = { text.commit() }
         engine.patchSpill = { history.spill }
         _uiState.value = buildState()
     }
@@ -1121,9 +1145,10 @@ class DrawingSession(
                         if (transform == null) startTransform(explain = true)
                         beginTransformDrag(doc[0], doc[1])
                     }
-                    // Fill and text act when the touch lifts: a touch that
+                    // Fill and new text act when the touch lifts: a touch that
                     // turns into a two-finger pan never fills or places text.
-                    tool == Tool.Fill || tool == Tool.Text -> {
+                    tool == Tool.Text -> textDown(doc[0], doc[1])
+                    tool == Tool.Fill -> {
                         tapPending = true
                         tapX = doc[0]
                         tapY = doc[1]
@@ -1242,6 +1267,12 @@ class DrawingSession(
                             editShapeMove(doc[0], doc[1])
                             changed = true
                         }
+                        tool == Tool.Text && (textGrab != 0 || tapPending) -> {
+                            // Only where the finger is now: every step draws the text anew.
+                            if (i == event.xs.size - 1 &&
+                                textMove(doc[0], doc[1], hypot(event.xs[i] - wandDownX, event.ys[i] - wandDownY))
+                            ) changed = true
+                        }
                         shapeDragging || quickShaping -> {
                             // Shapes follow the pen as a light preview; the brush
                             // stamps them once, when the pen lifts.
@@ -1277,7 +1308,7 @@ class DrawingSession(
                 if (tapPending) {
                     tapPending = false
                     if (tool == Tool.Fill) fillAtInternal(tapX, tapY, color, false)
-                    else if (tool == Tool.Text) textRequest.value = floatArrayOf(tapX, tapY)
+                    else if (tool == Tool.Text) textTap(tapX, tapY)
                 }
                 val guide = gradientGuide
                 if (tool == Tool.Gradient && guide != null) {
@@ -1290,6 +1321,7 @@ class DrawingSession(
                 when {
                     centerDragging -> centerDragging = false
                     editDrag != 0 -> editDrag = 0
+                    textGrab != 0 -> textUp()
                     framesDrag != 0 -> framesUp()
                     sceneEditor.busy -> sceneUp()
                     cutOutStroke != null -> cutOutUp()
@@ -1426,6 +1458,10 @@ class DrawingSession(
                     editDrag = 0
                     editShape?.restore(editDragFrom)
                     updateEditPreview()
+                }
+                if (textGrab != 0) {
+                    textGrab = 0
+                    text.cancelDrag()
                 }
                 cutOutCancelStroke()
                 if (sceneEditor.busy) {
@@ -1757,7 +1793,7 @@ class DrawingSession(
         val layer = engine.activeLayer ?: return
         if (!layer.shown) return
         if (!editable(layer)) return
-        if (blockedByPreview()) return
+        if (blockedByPreview() || blockedByText(layer)) return
 
         var brush = activePreset
         if (eraserButton && brush.category != BrushCategory.Eraser) {
@@ -2213,6 +2249,7 @@ class DrawingSession(
      */
     fun tickFrame(): Boolean {
         var work = playing
+        if (text.flush()) work = true
         if (editShape != null) {
             val p = shapePreview
             val e = editShape
@@ -2263,7 +2300,7 @@ class DrawingSession(
     private fun beginLiquify(x: Float, y: Float) {
         val layer = engine.activeLayer ?: return
         if (!layer.visible || !editable(layer)) return
-        if (blockedByPreview()) return
+        if (blockedByPreview() || blockedByText(layer)) return
         liquify.begin(layer)
         liquifyLastX = x
         liquifyLastY = y
@@ -2319,7 +2356,7 @@ class DrawingSession(
         celForPainting()
         val layer = engine.activeLayer ?: return
         if (!layer.shown || !editable(layer)) return
-        if (blockedByPreview()) return
+        if (blockedByPreview() || blockedByText(layer)) return
         val brush = presets.firstOrNull { it.id == activePresetId && it.category == BrushCategory.Brush }
             ?: presets.firstOrNull { it.category == BrushCategory.Brush } ?: return
         strokeLayer = layer
@@ -2644,6 +2681,14 @@ class DrawingSession(
             return
         }
         if (blockedByPreview()) return
+        if (layer.text != null && engine.selection == null && !(layer.editMask && layer.hasMask) && engine.activeGroupId == 0L) {
+            // Moved, resized and turned as text: no pixel is resampled.
+            openTextTool()
+            text.beginExisting(layer, focusText = false)
+            onMessage?.invoke("Drag the text to move it, a corner to resize it, the top dot to turn it.")
+            requestState()
+            return
+        }
         // 3D is for the transform it was chosen in; a new one starts flat.
         if (transformMode == TransformMode.Tilt3D) transformMode = TransformMode.Free
         transform = TransformSession(engine, layer, engine.selection).also {
@@ -2809,6 +2854,7 @@ class DrawingSession(
         // (drawing waits for Apply / Cancel).
         if (tool == Tool.Liquify && newTool != Tool.Liquify) post { liquify.releaseBase() }
         if (tool == Tool.Shape && newTool != Tool.Shape) post { applyEditShapeInternal() }
+        if (tool == Tool.Text && newTool != Tool.Text) post { text.commit() }
         rememberActivePreset()
         tool = newTool
         when (newTool) {
@@ -2949,6 +2995,8 @@ class DrawingSession(
         // Picking a colour does not make it recent; only using it on the canvas
         // does (see endStroke / fillLayer).
         color = value
+        // With a text open, the colour is for it.
+        if (tool == Tool.Text) post { if (text.editing) setTextColor(value) }
         requestState()
     }
 
@@ -3195,7 +3243,7 @@ class DrawingSession(
     private fun fillAtWork(fx: Float, fy: Float, fillColor: Int, compositeOnly: Boolean, onCapture: (TileCapture) -> Unit) {
         celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!editable(layer) || layer.offFrame) return
+        if (!editable(layer) || layer.offFrame || blockedByText(layer)) return
         if (blockedByPreview()) return
         val x = fx.toInt()
         val y = fy.toInt()
@@ -3368,7 +3416,7 @@ class DrawingSession(
     private fun applyGradientInternal(x0: Float, y0: Float, x1: Float, y1: Float) {
         val layer = engine.activeLayer ?: return
         if (!editable(layer)) return
-        if (blockedByPreview()) return
+        if (blockedByPreview() || blockedByText(layer)) return
         val store = layer.paintStore
         val mask = layer.editMask && layer.hasMask
         val sel = engine.selection
@@ -4003,99 +4051,302 @@ class DrawingSession(
         return MangaArt.defaultCenter(engine.width, engine.height, null)
     }
 
-    /** Where the text tool was tapped (document px), waiting for the text dialog. */
-    val textRequest = kotlinx.coroutines.flow.MutableStateFlow<FloatArray?>(null)
+    // ------------------------------------------------------------------ text
+
+    /** How a new text looks: like the last one, else as Settings has it, in the current colour. */
+    private fun newTextStyle(): TextSpec = (text.style ?: defaultTextStyle()).copy(color = color)
+
+    private fun defaultTextStyle(): TextSpec {
+        val d = com.yume.app.data.Customization
+        val fonts = TextFonts.SYSTEM
+        return TextSpec(
+            font = fonts[d.tdInt("textFont", 0).coerceIn(0, fonts.size - 1)].id,
+            size = d.tdFloat("textSize", 96f).coerceIn(TextSpec.MIN_SIZE, 600f),
+            bold = d.tdBool("textBold", false),
+            italic = d.tdBool("textItalic", false),
+            align = d.tdInt("textAlign", 0).coerceIn(0, 2),
+            vertical = d.tdBool("textVertical", false),
+            outline = d.tdFloat("textOutline", 0f).coerceIn(0f, 0.2f),
+            outlineColor = if (d.tdBool("textOutlineWhite", true)) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+        )
+    }
+
+    private fun roomForText(): Boolean {
+        if (MemoryBudget.fitsDocument(engine.width, engine.height, engine.layers.size + 1)) return true
+        onMessage?.invoke(MemoryBudget.documentRefusal(engine.width, engine.height, engine.layers.size + 1))
+        return false
+    }
+
+    /** A finger or pen lands with the text tool. */
+    private fun textDown(x: Float, y: Float) {
+        textMoved = false
+        textGrabX = x
+        textGrabY = y
+        textGrab = text.hit(x, y)
+        if (textGrab != 0) text.startDrag(textGrab, x, y)
+        else {
+            tapPending = true
+            tapX = x
+            tapY = y
+        }
+    }
+
+    private fun textMove(x: Float, y: Float, screen: Float): Boolean {
+        if (textGrab == 0) {
+            // Dragging a text that is not open picks it up.
+            if (!tapPending || screen < 9f * sceneDp) return false
+            val l = text.layerAt(textGrabX, textGrabY, ::editable) ?: return false
+            tapPending = false
+            if (blockedByPreview()) return false
+            text.beginExisting(l, focusText = false)
+            textGrab = TextEditor.MOVE
+            text.startDrag(textGrab, textGrabX, textGrabY)
+        }
+        if (!textMoved && screen < 5f * sceneDp) return false
+        textMoved = true
+        text.dragTo(x, y)
+        return true
+    }
+
+    private fun textUp() {
+        val code = textGrab
+        textGrab = 0
+        text.endDrag()
+        // A tap on the open text: its words are to be typed.
+        if (code == TextEditor.MOVE && !textMoved) text.wantKeyboard()
+        requestState()
+    }
+
+    /** A tap with the text tool: opens the text there, closes the open one, or starts a new one. */
+    private fun textTap(x: Float, y: Float) {
+        val wasOpen = text.editing
+        text.commit()
+        val l = text.layerAt(x, y, ::editable)
+        when {
+            l != null -> if (!blockedByPreview()) text.beginExisting(l, focusText = true)
+            wasOpen -> Unit
+            else -> {
+                if (blockedByPreview() || !roomForText()) return
+                textColorTarget = TextColorTarget.Text
+                text.beginNew(x, y, newTextStyle())
+            }
+        }
+        requestState()
+    }
+
+    /** Changes the open text, or (when none is open) how the next one will look. */
+    fun updateText(f: (TextSpec) -> TextSpec) = post {
+        if (text.editing) text.update(f = f)
+        else {
+            val s = f(newTextStyle())
+            if (s.color != color && Color.alpha(s.color) != 0) color = s.color
+            text.style = s.styleOnly()
+        }
+        requestState()
+    }
+
+    fun setBalloon(shape: BalloonShape?) = post {
+        if (text.editing) text.setBalloon(shape)
+        else text.style = newTextStyle().let { s ->
+            when {
+                shape == null -> s.copy(balloon = null)
+                s.balloon != null -> s.copy(balloon = s.balloon.copy(shape = shape))
+                else -> s.copy(balloon = BalloonSpec(shape = shape), align = if (s.vertical) s.align else 1)
+            }
+        }
+        requestState()
+    }
+
+    fun addBalloonTail() = post { text.addTail() }
+
+    fun commitText() = post { text.commit(); requestState() }
+
+    fun cancelText() = post { text.cancel(); requestState() }
+
+    /** How far [showText] moved the view, and where that left it. */
+    private var textPan: FloatArray? = null
 
     /**
-     * Adds a text layer at ([x], [y]) (the top-left of the first line for
-     * left-aligned text; the alignment edge otherwise). The text is drawn
-     * straight into the new layer's tiles, only over its own bounds.
+     * Moves the view when the open text is hidden by the keyboard or its own
+     * panel ([panel] and [keyboardTop], in canvas view px). [below] is true
+     * when the panel lies under the visible part, as on a phone.
+     */
+    fun showText(panel: android.graphics.RectF, keyboardTop: Float, below: Boolean) = post {
+        val f = text.handles()?.frame ?: return@post
+        val box = android.graphics.RectF()
+        val p = FloatArray(2)
+        for (k in 0..3) {
+            view.toScreen(f[k * 2], f[k * 2 + 1], p)
+            if (k == 0) box.set(p[0], p[1], p[0], p[1]) else box.union(p[0], p[1])
+        }
+        val gap = 12f * sceneDp
+        val top = chromeTopInset + gap
+        val bottom = (if (below) minOf(keyboardTop, panel.top) else keyboardTop) - gap
+        var dx = 0f
+        var dy = 0f
+        if (bottom > top && (box.top < top || box.bottom > bottom)) {
+            dy = if (box.height() > bottom - top) top - box.top else (top + bottom) / 2f - box.centerY()
+        }
+        box.offset(0f, dy)
+        if (!below && android.graphics.RectF.intersects(box, panel)) {
+            // Beside the panel, without pushing the text off the other edge.
+            dx = (panel.left - gap - box.right).coerceAtLeast(gap - box.left).coerceAtMost(0f)
+        }
+        if (dx == 0f && dy == 0f) return@post
+        val was = textPan
+        view.pan(dx, dy)
+        textPan = floatArrayOf(dx + (was?.get(0) ?: 0f), dy + (was?.get(1) ?: 0f), view.tx, view.ty, view.scale)
+        requestState()
+    }
+
+    /** The text is closed: a view that was only moved to show it goes back. */
+    fun textClosed() = post {
+        setTextColorTarget(TextColorTarget.Text)
+        val p = textPan ?: return@post
+        textPan = null
+        if (view.tx == p[2] && view.ty == p[3] && view.scale == p[4]) {
+            view.pan(-p[0], -p[1])
+            requestState()
+        }
+    }
+
+    /** Opens a text layer for editing with the text tool (Layers panel). */
+    fun editTextLayer(id: Long) = post {
+        val l = engine.layerById(id) ?: return@post
+        if (l.text == null || blockedByPreview()) return@post
+        if (!editable(l)) {
+            onMessage?.invoke("This text's layer is locked or hidden.")
+            return@post
+        }
+        if (transform != null) commitTransformInternalWork()
+        openTextTool()
+        text.beginExisting(l, focusText = true)
+        requestState()
+    }
+
+    private fun openTextTool() {
+        if (tool == Tool.Shape) applyEditShapeInternal()
+        if (tool == Tool.Liquify) liquify.releaseBase()
+        tool = Tool.Text
+    }
+
+    fun deleteText() = post {
+        val id = text.layerId
+        if (id < 0L) return@post
+        text.cancel()
+        val before = engine.snapshotState()
+        if (engine.layers.size > 1 && engine.deleteLayer(id)) pushStructural(before, "Delete text", EditKind.LayerDelete)
+        requestState()
+    }
+
+    /** Makes a text layer plain pixels, to be painted on (the words can no longer be edited). */
+    fun textToPixels(id: Long) = post {
+        text.commit()
+        val l = engine.layerById(id) ?: return@post
+        if (l.text == null) return@post
+        val before = engine.snapshotState()
+        l.text = null
+        pushStructural(before, "Text to pixels", EditKind.Text)
+        onMessage?.invoke("The text is pixels now. Undo makes it text again.")
+    }
+
+    /** The painting colour, while the colour panel works on an outline or a balloon. */
+    @Volatile private var paintColor: Int? = null
+
+    fun setTextColorTarget(t: TextColorTarget) {
+        if (t != TextColorTarget.Text) {
+            if (paintColor == null) paintColor = color
+        } else {
+            // A balloon's white is not what the next stroke should be.
+            paintColor?.let { color = it }
+            paintColor = null
+        }
+        textColorTarget = t
+        requestState()
+    }
+
+    private fun setTextColor(value: Int) {
+        text.update { s ->
+            when (textColorTarget) {
+                TextColorTarget.Text -> s.copy(color = value)
+                TextColorTarget.Outline -> s.copy(outlineColor = value)
+                TextColorTarget.Fill -> s.copy(balloon = s.balloon?.let { it.copy(fill = (value and 0xFFFFFF) or (it.fill and 0xFF000000.toInt())) })
+                TextColorTarget.Line -> s.copy(balloon = s.balloon?.copy(line = value))
+            }
+        }
+    }
+
+    /**
+     * True (with a word of why) when [layer] is a text whose pixels must not
+     * be painted on. Its mask can be.
+     */
+    private fun blockedByText(layer: Layer): Boolean {
+        if (layer.text == null || (layer.editMask && layer.hasMask)) return false
+        onMessage?.invoke("This is a text layer. Tap the words with the Text tool to change them, or paint on another layer.")
+        return true
+    }
+
+    /**
+     * A pixel edit that landed on a text layer (an adjustment, a cut, a
+     * clear): its pixels are no longer what its words would draw, so it stops
+     * being text, in the same undo step.
+     */
+    private fun noteTextPixels(action: HistoryAction) {
+        if (action is GroupAction) {
+            action.actions.forEach { noteTextPixels(it) }
+            return
+        }
+        val mask = when (action) {
+            is TilePixelAction -> action.mask
+            is PixelAction -> action.mask
+            else -> return
+        }
+        if (mask || action.text != null) return
+        val l = engine.layerById(action.layerId) ?: return
+        val was = l.text ?: return
+        if (text.editing && text.layerId == l.id) return
+        action.text = TextChange(was, null, l.name, l.name)
+        l.text = null
+        onMessage?.invoke("The text became pixels. Undo makes it text again.")
+    }
+
+    /**
+     * Adds a text in one step, with ([x], [y]) the top-left of its first line
+     * (the alignment edge when it is not left-aligned; the top right of the
+     * first column when vertical).
      */
     fun addTextLayer(
-        text: String, x: Float, y: Float, sizePx: Float, font: String,
+        words: String, x: Float, y: Float, sizePx: Float, font: String,
         bold: Boolean, italic: Boolean, align: Int, color: Int,
-        /** Columns of characters, read top to bottom, right to left. */
         vertical: Boolean = false,
         /** Outline width in document px (0: none), drawn under the letters. */
         outline: Float = 0f,
         outlineColor: Int = 0xFFFFFFFF.toInt()
     ) = post {
-        val lines = text.split('\n')
-        if (text.isBlank()) return@post
-        if (!MemoryBudget.fitsDocument(engine.width, engine.height, engine.layers.size + 1)) {
-            onMessage?.invoke(MemoryBudget.documentRefusal(engine.width, engine.height, engine.layers.size + 1))
-            return@post
+        if (words.isBlank() || !roomForText()) return@post
+        val s = TextSpec(
+            text = words, font = font, size = sizePx.coerceIn(TextSpec.MIN_SIZE, 2000f), color = color,
+            bold = bold, italic = italic, align = align, vertical = vertical,
+            outline = (outline / sizePx).coerceIn(0f, 1f), outlineColor = outlineColor
+        )
+        val a = TextArt(s)
+        val cx = when {
+            vertical -> x - a.textHw
+            align == 1 -> x
+            align == 2 -> x - a.textHw
+            else -> x + a.textHw
         }
-        val style = when {
-            bold && italic -> android.graphics.Typeface.BOLD_ITALIC
-            bold -> android.graphics.Typeface.BOLD
-            italic -> android.graphics.Typeface.ITALIC
-            else -> android.graphics.Typeface.NORMAL
-        }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = android.graphics.Typeface.create(font, style)
-            textSize = sizePx.coerceIn(4f, 2000f)
-            this.color = color
-            textAlign = when (align) {
-                1 -> Paint.Align.CENTER
-                2 -> Paint.Align.RIGHT
-                else -> Paint.Align.LEFT
-            }
-        }
-        val fm = paint.fontMetrics
-        val lineH = (fm.descent - fm.ascent) * 1.15f
-        val stroke = outline.coerceIn(0f, sizePx)
-        val outlinePaint = if (stroke > 0f) Paint(paint).apply {
-            this.style = Paint.Style.STROKE
-            strokeWidth = stroke * 2f
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-            this.color = outlineColor
-        } else null
-        // Where each character or line goes: (text, x, baseline y).
-        val placed = ArrayList<Triple<String, Float, Float>>()
-        val bounds: Rect
-        if (vertical) {
-            // Columns right to left from the tap; each character centred in
-            // its column, one under the other.
-            paint.textAlign = Paint.Align.CENTER
-            outlinePaint?.textAlign = Paint.Align.CENTER
-            val colW = sizePx * 1.15f
-            val step = (fm.descent - fm.ascent) * 0.95f
-            var tallest = 0
-            lines.forEachIndexed { i, line ->
-                val cx = x - colW / 2f - i * colW
-                val chars = line.codePoints().toArray().map { String(Character.toChars(it)) }
-                tallest = max(tallest, chars.size)
-                chars.forEachIndexed { k, ch -> placed.add(Triple(ch, cx, y - fm.ascent + k * step)) }
-            }
-            bounds = Rect(
-                (x - colW * lines.size - sizePx - stroke).toInt(), (y - sizePx * 0.2f - stroke).toInt(),
-                (x + sizePx + stroke).toInt(), (y + step * tallest + sizePx + stroke).toInt()
-            )
-        } else {
-            val widest = lines.maxOf { paint.measureText(it) }
-            val left = when (align) {
-                1 -> x - widest / 2f
-                2 -> x - widest
-                else -> x
-            }
-            lines.forEachIndexed { i, line -> placed.add(Triple(line, x, y - fm.ascent + i * lineH)) }
-            bounds = Rect(
-                (left - sizePx - stroke).toInt(), (y - sizePx * 0.2f - stroke).toInt(),
-                (left + widest + sizePx + stroke).toInt(), (y + lineH * lines.size + sizePx + stroke).toInt()
-            )
-        }
-        val before = engine.snapshotState()
-        val name = "Text: " + lines.first().take(24)
-        val layer = engine.newLayer(name = name, at = engine.activeIndex + 1)
-        layer.tiles.withWriteCanvas(bounds) { c ->
-            // The outline goes under every letter first, so it never covers one.
-            if (outlinePaint != null) for ((t, px, py) in placed) c.drawText(t, px, py, outlinePaint)
-            for ((t, px, py) in placed) c.drawText(t, px, py, paint)
-        }
-        engine.markDirtyAll()
-        pushStructural(before, "Text", EditKind.LayerAdd)
+        placeText(s.copy(cx = cx, cy = y + a.textHh))
+    }
+
+    /** Adds [spec] as a layer of its own, as it is (one step). */
+    internal fun placeText(spec: TextSpec) {
+        text.commit()
+        val kept = text.style
+        text.beginNew(spec.cx, spec.cy, spec.copy(balloon = null))
+        text.update(anchored = false) { spec }
+        text.commit()
+        text.style = kept
     }
 
     private fun fitToCanvas(source: Bitmap, width: Int, height: Int): Bitmap {
@@ -4211,6 +4462,7 @@ class DrawingSession(
 
     fun selectLayer(id: Long) = post {
         if (adjusting) commitAdjustmentInternal()
+        if (text.editing && text.layerId != id) text.commit()
         engine.selectLayer(id)
         // A cel that is not on this frame: go to where it first shows, so
         // what is drawn on it can be seen.
@@ -5969,6 +6221,11 @@ class DrawingSession(
             return
         }
         if (dropLiveStroke()) return
+        // The open text is closed first: undo then takes back what was made of it.
+        if (text.editing && !text.commit()) {
+            requestState()
+            return
+        }
         if (inserting) {
             cancelInsertInternal()
             return
@@ -6017,6 +6274,7 @@ class DrawingSession(
     private fun doRedoWork() {
         // Redoing under a half-painted stroke would mix the two.
         if (painter.isActive) return
+        text.commit()
         if (inserting) {
             cancelInsertInternal()
             return
@@ -6091,6 +6349,7 @@ class DrawingSession(
 
     fun revertHistory(index: Int) = post {
         if (transform != null) cancelTransformInternal()
+        text.commit()
         cancelAdjustmentInternal()
         if (!historyFits()) return@post
         history.revertTo(engine, index + 1)
@@ -6100,6 +6359,7 @@ class DrawingSession(
 
     fun deleteHistoryAt(index: Int) = post {
         if (transform != null) transform = null
+        text.commit()
         cancelAdjustmentInternal()
         if (!historyFits()) return@post
         history.deleteAt(engine, index)
@@ -6240,6 +6500,7 @@ class DrawingSession(
         // One preview at a time: a pending insert goes.
         if (inserting) cancelInsertInternal()
         if (cuttingOut) cancelCutOutInternal()
+        text.commit()
         val layer = (if (adjusting) adjustLayer?.takeIf { engine.layers.contains(it) } else null)
             ?: engine.activeLayer ?: return
         if (!adjusting) {
@@ -6944,7 +7205,7 @@ class DrawingSession(
      * thread (or a harness with no render loop); [snapshotBlocking] is the UI
      * thread wrapper.
      */
-    fun snapshotNow(): DocumentSnapshot = DocumentSnapshot(
+    fun snapshotNow(): DocumentSnapshot = text.flush().let { DocumentSnapshot(
         title = title,
         width = engine.width,
         height = engine.height,
@@ -6972,7 +7233,8 @@ class DrawingSession(
                 sparse = if (it.tiles.isSparse) it.tiles else null,
                 maskSparse = it.maskTiles?.takeIf { m -> m.isSparse },
                 store = it.tiles,
-                maskStore = it.maskTiles
+                maskStore = it.maskTiles,
+                text = it.text
             )
         },
         groups = engine.groups.map {
@@ -6999,7 +7261,7 @@ class DrawingSession(
         symmetryXPos = engine.symmetryXPos,
         symmetryYPos = engine.symmetryYPos,
         extras = engine.extrasJson()
-    )
+    ) }
 
     /**
      * Streams the flattened document as a PNG into [out], band by band from the
@@ -7093,6 +7355,7 @@ class DrawingSession(
                 put("blend", p.blend.name); put("visible", p.visible); put("alphaLock", p.alphaLock)
                 put("locked", p.locked); put("clipping", p.clipping); put("maskEnabled", p.maskEnabled)
                 put("groupId", p.groupId); put("editMask", p.editMask); put("reference", p.reference)
+                p.text?.let { put("text", it.toJson()) }
             })
         })
         put("groups", org.json.JSONArray().apply {
@@ -7134,7 +7397,9 @@ class DrawingSession(
                 clipping = j.optBoolean("clipping", false),
                 maskEnabled = j.optBoolean("maskEnabled", true),
                 groupId = j.optLong("groupId", 0L).let { g -> if (g == 0L) 0L else restoreGroupIds[g] ?: g },
-                editMask = j.optBoolean("editMask", false)
+                editMask = j.optBoolean("editMask", false),
+                // A state saved before text layers existed has none.
+                text = TextSpec.fromJson(j.optJSONObject("text"))
             )))
         }
         val ga = o.optJSONArray("groups") ?: org.json.JSONArray()
@@ -7217,7 +7482,8 @@ class DrawingSession(
                         before = action.before,
                         after = action.after,
                         mask = action.mask,
-                        layerId = action.layerId
+                        layerId = action.layerId,
+                        text = action.text?.toJson()
                     )
                     is TilePixelAction -> {
                         val layerNow = engine.layers[index]
@@ -7273,7 +7539,8 @@ class DrawingSession(
                             mask = action.mask,
                             tiles = tiles,
                             tileSize = store.tileSize,
-                            layerId = action.layerId
+                            layerId = action.layerId,
+                            text = action.text?.toJson()
                         )
                     }
                     else -> break
@@ -7321,7 +7588,8 @@ class DrawingSession(
             actionId = action.id, label = action.label, kind = action.kind,
             detail = action.detail, swatch = action.swatch, layerIndex = index,
             rect = Rect(action.bounds), before = null, after = null, mask = action.mask,
-            tiles = tiles, tileSize = tileSize, layerId = action.layerId
+            tiles = tiles, tileSize = tileSize, layerId = action.layerId,
+            text = action.text?.toJson()
         )
     }
 
@@ -7404,6 +7672,7 @@ class DrawingSession(
                         swatch = entry.swatch,
                         mask = entry.mask
                     )
+                    action.text = TextChange.parse(entry.text)
                     action.id = entry.actionId
                     HistoryAction.bumpCounterTo(entry.actionId)
                     return action
@@ -7421,10 +7690,11 @@ class DrawingSession(
                     swatch = entry.swatch,
                     mask = entry.mask
                 )
+                action.text = TextChange.parse(entry.text)
                 action.id = entry.actionId
                 HistoryAction.bumpCounterTo(entry.actionId)
                 return action
-                        }
+            }
             // A step that cannot be rebuilt (its layer is gone, a file is
             // missing) cuts the history there: an undo step drops itself and
             // everything older, a redo step itself and everything newer, so the
@@ -7564,6 +7834,9 @@ class DrawingSession(
             shapePerfect = shapePerfect,
             shapeSides = shapeSides,
             shapeEditing = editShape?.kind,
+            textEdit = text.ui(),
+            textStyle = newTextStyle(),
+            textColorTarget = textColorTarget,
             shapeRoundness = shapeRoundness,
             history = historyCache,
             adjusting = adjusting,
@@ -7642,6 +7915,7 @@ class DrawingSession(
             hasMask = hasMask,
             maskEnabled = layer.maskEnabled,
             editingMask = layer.editMask && hasMask,
+            isText = layer.text != null,
             maskThumb = maskThumb,
             depth = depth
         )

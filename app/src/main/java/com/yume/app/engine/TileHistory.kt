@@ -271,9 +271,15 @@ class TilePixelAction(
         (it.beforeKey < 0 || spill.has(it.beforeKey)) && (it.afterKey < 0 || spill.has(it.afterKey))
     }
 
-    override fun undo(engine: DrawingEngine) = apply(engine, before = true)
+    override fun undo(engine: DrawingEngine) {
+        apply(engine, before = true)
+        text?.let { t -> engine.layerById(layerId)?.let { t.apply(it, undo = true) } }
+    }
 
-    override fun redo(engine: DrawingEngine) = apply(engine, before = false)
+    override fun redo(engine: DrawingEngine) {
+        apply(engine, before = false)
+        text?.let { t -> engine.layerById(layerId)?.let { t.apply(it, undo = false) } }
+    }
 
     /** True when some crops are only in the project's saved history files. */
     internal val fileBacked: Boolean

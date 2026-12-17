@@ -30,7 +30,9 @@ class Layer(
     /** 0 = top level, otherwise the id of the group this layer belongs to. */
     var groupId: Long = 0L,
     /** While true, brush strokes are painted into [maskTiles] instead of [tiles]. */
-    var editMask: Boolean = false
+    var editMask: Boolean = false,
+    /** The words this layer's pixels were drawn from (a text layer), else null. */
+    var text: TextSpec? = null
 ) {
     /** True when a mask exists, without forcing it to decode. */
     val hasMask: Boolean get() = maskTiles != null
@@ -91,7 +93,8 @@ class Layer(
         groupId = groupId,
         editMask = editMask,
         mask = maskTiles,
-        maskKnown = true
+        maskKnown = true,
+        text = text
     )
 
     fun applyProps(p: LayerProps) {
@@ -107,6 +110,7 @@ class Layer(
         groupId = p.groupId
         if (p.maskKnown) maskTiles = p.mask
         editMask = p.editMask && maskTiles != null
+        text = p.text
     }
 
     companion object {
@@ -150,7 +154,9 @@ data class LayerProps(
      * saved history leave the mask alone.
      */
     val mask: TileStore? = null,
-    val maskKnown: Boolean = false
+    val maskKnown: Boolean = false,
+    /** A text layer's words and look ([TextSpec]). */
+    val text: TextSpec? = null
 )
 
 /**

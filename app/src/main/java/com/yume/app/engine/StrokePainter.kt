@@ -135,7 +135,20 @@ class StrokePainter(private val engine: DrawingEngine) {
      */
     private var strokeOpacity = 1f
 
-    private class Shadow(val bmp: Bitmap, val canvas: Canvas, val base: IntArray)
+    private class Shadow(val bmp: Bitmap, val canvas: Canvas, val base: IntArray) {
+        /** Dual brush: document pixels not shown on the layer yet. */
+        val stale = Rect()
+    }
+
+    /**
+     * Dual brush: the stroke builds up in the shadow tiles, and what shows on
+     * the layer is that stroke seen through what the second tip has covered.
+     */
+    private val dualMask = DualMask()
+    private var dual = false
+    /** The stamps going through [stampCopies] are the second tip's. */
+    private var layingDual = false
+    private val dualRect = Rect()
 
     private val shadows = HashMap<Long, Shadow>()
     private var shadowPx = IntArray(0)
@@ -145,6 +158,7 @@ class StrokePainter(private val engine: DrawingEngine) {
     private val shadowSrc = Rect()
 
     private fun releaseShadows() {
+        dualMask.release()
         for (sh in shadows.values) sh.bmp.recycle()
         shadows.clear()
     }
@@ -159,8 +173,10 @@ class StrokePainter(private val engine: DrawingEngine) {
         if (st != null) {
             tileCapture?.capture(tx, ty)
             val before = tileCapture?.beforeAt(tx, ty)
+            // Its own size: the tiles at the canvas's right and bottom edges are
+            // smaller, and stretched to a full one they moved the paint in them.
             if (before == null) c.drawColor(st.defaultPixel, BlendMode.SRC)
-            else c.drawBitmap(before, null, Rect(0, 0, t, t), shadowSrcPaint)
+            else c.drawBitmap(before, null, Rect(0, 0, before.width, before.height), shadowSrcPaint)
         } else {
             val src = Rect(tx * t, ty * t, min(engine.width, tx * t + t), min(engine.height, ty * t + t))
             c.drawBitmap(engine.strokeBase, src, Rect(0, 0, src.width(), src.height()), shadowSrcPaint)
@@ -195,40 +211,85 @@ class StrokePainter(private val engine: DrawingEngine) {
                 val r = shadowRect
                 r.set(max(px.left, ox), max(px.top, oy), min(px.right, ox + t), min(px.bottom, oy + t))
                 if (!r.intersect(0, 0, engine.width, engine.height)) continue
-                val w = r.width()
-                val h = r.height()
-                if (shadowPx.size < w * h) shadowPx = IntArray(w * h)
-                val a = shadowPx
-                sh.bmp.getPixels(a, 0, w, r.left - ox, r.top - oy, w, h)
-                val base = sh.base
-                var i = 0
-                for (yy in 0 until h) {
-                    var bi = (r.top - oy + yy) * t + (r.left - ox)
-                    for (xx in 0 until w) {
-                        val sv = a[i]
-                        val bv = base[bi++]
-                        a[i] = if (sv != bv) lerpPremul(bv, sv, o256) else bv
-                        i++
-                    }
-                }
-                var out = shadowOut
-                if (out == null || out.isRecycled || out.width < w || out.height < h) {
-                    val nw = max(w, out?.width ?: 0)
-                    val nh = max(h, out?.height ?: 0)
-                    out?.recycle()
-                    out = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888)
-                    shadowOut = out
-                }
-                val ob = out!!
-                ob.setPixels(a, 0, w, 0, 0, w, h)
-                shadowSrc.set(0, 0, w, h)
-                if (st == null) {
-                    canvas?.drawBitmap(ob, shadowSrc, r, shadowSrcPaint)
-                } else {
-                    tileCapture?.capture(tx, ty)
-                    st.editTile(tx, ty) { tc -> tc.drawBitmap(ob, shadowSrc, r, shadowSrcPaint) }
-                }
+                // A dual brush shows its stroke once per input step: the
+                // second tip changes it as well.
+                if (dual) sh.stale.union(r) else showShadow(sh, tx, ty, t, r, o256)
             }
+        }
+    }
+
+    /** Dual brush: brings the layer up to date with the stroke and the second tip. */
+    private fun flushDual() {
+        if (!dual) return
+        val t = store?.tileSize ?: 256
+        val o256 = (strokeOpacity * 256f).toInt().coerceIn(0, 256)
+        for ((k, sh) in shadows) {
+            if (sh.stale.isEmpty) continue
+            val tx = (k shr 32).toInt()
+            val ty = k.toInt()
+            if (sh.stale.intersect(tx * t, ty * t, tx * t + t, ty * t + t) && sh.stale.intersect(0, 0, engine.width, engine.height)) {
+                showShadow(sh, tx, ty, t, sh.stale, o256)
+            }
+            sh.stale.setEmpty()
+        }
+    }
+
+    /** One stamp of the second tip: more (or less) of the stroke shows there. */
+    private fun layDual(x: Float, y: Float, size: Float, angle: Float) {
+        dualMask.stamp(x, y, size, angle, dualRect)
+        if (!dualRect.intersect(0, 0, engine.width, engine.height)) return
+        val t = store?.tileSize ?: 256
+        for (ty in dualRect.top / t..(dualRect.bottom - 1) / t) {
+            for (tx in dualRect.left / t..(dualRect.right - 1) / t) {
+                shadows[(tx.toLong() shl 32) or (ty.toLong() and 0xFFFFFFFFL)]?.stale?.union(dualRect)
+            }
+        }
+        engine.markDirty(dualRect)
+        if (dirty.isEmpty) dirty.set(dualRect) else dirty.union(dualRect)
+    }
+
+    /** Shows [r] (document px, inside shadow tile [tx], [ty]) of the stroke on the layer. */
+    private fun showShadow(sh: Shadow, tx: Int, ty: Int, t: Int, r: Rect, o256: Int) {
+        val st = store
+        val ox = tx * t
+        val oy = ty * t
+        val w = r.width()
+        val h = r.height()
+        if (shadowPx.size < w * h) shadowPx = IntArray(w * h)
+        val a = shadowPx
+        sh.bmp.getPixels(a, 0, w, r.left - ox, r.top - oy, w, h)
+        val base = sh.base
+        // The second tip's tiles are 256 px, as the layer's are.
+        val keep = dualMask.keep
+        val mask = if (dual) dualMask.read(r.left, r.top, w, h) else null
+        var i = 0
+        for (yy in 0 until h) {
+            var bi = (r.top - oy + yy) * t + (r.left - ox)
+            for (xx in 0 until w) {
+                val sv = a[i]
+                val bv = base[bi++]
+                a[i] = if (sv == bv) bv
+                else if (dual) lerpPremul(bv, sv, o256 * keep[if (mask == null) 0 else mask[i] ushr 24] shr 8)
+                else lerpPremul(bv, sv, o256)
+                i++
+            }
+        }
+        var out = shadowOut
+        if (out == null || out.isRecycled || out.width < w || out.height < h) {
+            val nw = max(w, out?.width ?: 0)
+            val nh = max(h, out?.height ?: 0)
+            out?.recycle()
+            out = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888)
+            shadowOut = out
+        }
+        val ob = out!!
+        ob.setPixels(a, 0, w, 0, 0, w, h)
+        shadowSrc.set(0, 0, w, h)
+        if (st == null) {
+            canvas?.drawBitmap(ob, shadowSrc, r, shadowSrcPaint)
+        } else {
+            tileCapture?.capture(tx, ty)
+            st.editTile(tx, ty) { tc -> tc.drawBitmap(ob, shadowSrc, r, shadowSrcPaint) }
         }
     }
 
@@ -414,6 +475,9 @@ class StrokePainter(private val engine: DrawingEngine) {
         mixOn = brush.realPaint && !clone && !maskMode &&
             ((brush.category == BrushCategory.Brush && brush.sprayCount <= 1) || smudge)
         if (mixOn) setupMixer(brush, strokeColor)
+        val second = if (clone) null else brush.activeDual
+        dual = second != null
+        if (second != null) dualMask.begin(second)
         surface.begin(surfaceTarget)
 
         val useSparse = target.paintStore.isSparse
@@ -477,6 +541,7 @@ class StrokePainter(private val engine: DrawingEngine) {
             (brush.taperOut > 0f || brush.variety > 0f)
         if (!startPending) stampAt(x, y, sizeFor(pressure, tilt), alphaFor(pressure, tilt))
         surface.flush()
+        flushDual()
     }
 
     fun move(x: Float, y: Float, pressureIn: Float, tiltIn: Float) {
@@ -579,6 +644,7 @@ class StrokePainter(private val engine: DrawingEngine) {
             guard++
         }
         surface.flush()
+        flushDual()
         distanceSinceStamp += remaining
         lastX = smoothX
         lastY = smoothY
@@ -623,6 +689,8 @@ class StrokePainter(private val engine: DrawingEngine) {
         }
         surface.flush()
         surface.drop()
+        flushDual()
+        dual = false
         val c = canvas
         if (c != null && clipped) {
             runCatching { c.restore() }
@@ -860,6 +928,13 @@ class StrokePainter(private val engine: DrawingEngine) {
         liveX = x
         liveY = y
         liveSize = sized
+        if (dual) {
+            layingDual = true
+            dualMask.advance(x, y, sized, travelAngle, Math.toDegrees(orientation.toDouble()).toFloat()) { dx, dy, ds, da ->
+                stampCopies(dx, dy, ds, 1f, da)
+            }
+            layingDual = false
+        }
         val ang = stampAngle()
         stampCopies(x, y, sized, alpha, ang)
         lastStampX = x
@@ -1001,6 +1076,10 @@ class StrokePainter(private val engine: DrawingEngine) {
     }
 
     private fun stampInternal(x: Float, y: Float, size: Float, alpha: Float, angle: Float = 0f) {
+        if (layingDual) {
+            layDual(x, y, size, angle)
+            return
+        }
         val d = dab ?: return
         val brush = preset ?: return
 
@@ -1363,7 +1442,7 @@ class StrokePainter(private val engine: DrawingEngine) {
         dabSrcRect.set(0, 0, w, h)
         dabDstRect.set(px)
 
-        if (strokeOpacity < 1f && blit === paint) {
+        if ((strokeOpacity < 1f || dual) && blit === paint) {
             stampBuffered(scratch, px)
             return
         }
@@ -1434,7 +1513,7 @@ class StrokePainter(private val engine: DrawingEngine) {
         dabBlendPaint.colorFilter = blit.colorFilter
         dabSrcRect.set(0, 0, w, h)
         dabDstRect.set(px)
-        if (strokeOpacity < 1f && blit === paint) {
+        if ((strokeOpacity < 1f || dual) && blit === paint) {
             stampBuffered(tip, px)
             return
         }
@@ -1945,6 +2024,7 @@ class StrokePainter(private val engine: DrawingEngine) {
     /** Rolls the layer back to the pre-stroke snapshot. */
     fun cancel() {
         surface.drop()
+        dual = false
         val target = layer
         val c = canvas
         if (c != null && clipped) runCatching { c.restore() }

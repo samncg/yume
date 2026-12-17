@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -80,7 +81,7 @@ private const val TOP_BAR_HEIGHT = 54
 /** Panels that belong to a tool: they open on a second tap of that tool. */
 private val TOOL_PANELS = setOf(
     PanelId.Brush, PanelId.Fill, PanelId.Gradient, PanelId.Selection, PanelId.Shape, PanelId.Liquify,
-    PanelId.Clone
+    PanelId.Clone, PanelId.Text
 )
 
 @Composable
@@ -375,6 +376,13 @@ fun EditorScreen(
                             // On a phone a tool's panel sits just above the
                             // bottom bar, next to the tool that opened it.
                             val atBottom = phoneBar && shown in TOOL_PANELS
+                            // The keyboard never covers the words being typed:
+                            // as much of it as reaches into this area is kept free.
+                            val keyboard = if (shown == PanelId.Text) {
+                                androidx.compose.foundation.layout.WindowInsets.ime.getBottom(LocalDensity.current) -
+                                    (rootHeight - areaTop - areaHeight)
+                            } else 0f
+                            val keyboardDp = with(LocalDensity.current) { keyboard.coerceAtLeast(0f).toDp() }
                             Box(
                                 Modifier
                                     .layout { measurable, c ->
@@ -392,6 +400,7 @@ fun EditorScreen(
                                     // panel's last row (Apply / Cancel) can
                                     // always be scrolled into view.
                                     .navigationBarsPadding()
+                                    .padding(bottom = keyboardDp)
                                     .padding(top = 8.dp, bottom = 12.dp)
                                     .claimCanvasTouchesInside()
                             ) {
@@ -416,6 +425,7 @@ fun EditorScreen(
                                         panel = null
                                     },
                                     onScene3D = { showPanel(PanelId.Scene3D) },
+                                    onPanel = { showPanel(it) },
                                     onPickTool = { t ->
                                         // Like the toolbar: a hidden tool is chosen with
                                         // one tap, and a second tap opens its settings.
@@ -730,18 +740,20 @@ fun EditorScreen(
             )
         }
 
-        val textAt by session.textRequest.collectAsStateWithLifecycle()
-        textAt?.let { at ->
-            TextDialog(
-                onDismiss = { session.textRequest.value = null },
-                onAdd = { text, size, font, bold, italic, align, vertical, outline, outlineColor ->
-                    session.addTextLayer(
-                        text, at[0], at[1], size, font, bold, italic, align, state.color,
-                        vertical, outline, outlineColor
-                    )
-                    session.textRequest.value = null
-                }
-            )
+        // Back closes an open text before it leaves the artwork.
+        BackHandler(enabled = state.textEdit != null) { session.commitText() }
+        // A text that opens brings its panel; when it closes the panel goes with it.
+        val textSession = state.textEdit?.session
+        var hadText by remember { mutableStateOf(false) }
+        LaunchedEffect(textSession) {
+            if (textSession != null) {
+                hadText = true
+                if (panel != PanelId.Text) showPanel(PanelId.Text)
+            } else if (hadText) {
+                hadText = false
+                session.textClosed()
+                if (panel == PanelId.Text) panel = null
+            }
         }
 
         if (renaming) {
@@ -842,13 +854,15 @@ private fun PanelHost(
     overflowTools: List<Tool> = emptyList(),
     onTimeline: () -> Unit = {},
     onScene3D: () -> Unit = {},
-    onPickTool: (Tool) -> Unit = {}
+    onPickTool: (Tool) -> Unit = {},
+    onPanel: (PanelId) -> Unit = {}
 ) = androidx.compose.runtime.CompositionLocalProvider(LocalPanelOpened provides true) {
     when (panel) {
         PanelId.MoreTools -> MoreToolsPanel(state, overflowTools, onPickTool, onClose)
         PanelId.Layers -> LayersPanel(state, session, onClose)
         PanelId.Brush -> BrushPanel(state, session, onClose)
-        PanelId.Color -> ColorPanel(state, session, onClose)
+        PanelId.Color -> ColorPanel(state, session, onClose, onText = { onPanel(PanelId.Text) })
+        PanelId.Text -> TextPanel(state, session, onClose, onColors = { onPanel(PanelId.Color) })
         // Adjustments, effects, manga lines, frames and materials. Closing
         // keeps a preview pending (not applied): reopening the panel shows it
         // again with Apply and Cancel.
@@ -1356,6 +1370,6 @@ internal fun toolChrome(t: Tool): Triple<Glyph, String, PanelId?> = when (t) {
     Tool.Shape -> Triple(Glyph.Shape, "Shape", PanelId.Shape)
     Tool.Liquify -> Triple(Glyph.Liquify, "Liquify", PanelId.Liquify)
     Tool.Clone -> Triple(Glyph.Clone, "Clone", PanelId.Clone)
-    Tool.Text -> Triple(Glyph.Text, "Text", null)
+    Tool.Text -> Triple(Glyph.Text, "Text", PanelId.Text)
     Tool.Picker -> Triple(Glyph.Droplet, "Colour picker", null)
 }

@@ -815,9 +815,53 @@ class SurfaceRenderer(
         }
     }
 
+    private fun handleDot(canvas: Canvas, x: Float, y: Float, r: Float, filled: Boolean = false) {
+        handlePaint.style = Paint.Style.FILL
+        handlePaint.color = if (filled) 0xFFE9A13B.toInt() else 0xF2FFFFFF.toInt()
+        canvas.drawCircle(x, y, r * density, handlePaint)
+        handlePaint.style = Paint.Style.STROKE
+        handlePaint.strokeWidth = 2.5f * density
+        handlePaint.color = if (filled) 0xF2FFFFFF.toInt() else 0xFFE9A13B.toInt()
+        canvas.drawCircle(x, y, r * density, handlePaint)
+    }
+
+    /** The open text: its frame, the corners, the turn and width handles, a balloon's tails. */
+    private fun drawTextEditor(canvas: Canvas, matrix: Matrix) {
+        val h = session.text.handles() ?: return
+        val f = h.frame.copyOf()
+        matrix.mapPoints(f)
+        framePath.reset()
+        framePath.moveTo(f[0], f[1])
+        for (k in 1..3) framePath.lineTo(f[k * 2], f[k * 2 + 1])
+        framePath.close()
+        overlay.style = Paint.Style.STROKE
+        overlay.strokeWidth = 1.4f * density
+        overlay.color = 0xCCE9A13B.toInt()
+        overlay.pathEffect = DashPathEffect(floatArrayOf(6f * density, 5f * density), 0f)
+        canvas.drawPath(framePath, overlay)
+        overlay.pathEffect = null
+        val turn = floatArrayOf(h.stalk[0], h.stalk[1], h.rotate[0], h.rotate[1])
+        matrix.mapPoints(turn)
+        canvas.drawLine(turn[0], turn[1], turn[2], turn[3], overlay)
+        for (k in 0..3) handleDot(canvas, f[k * 2], f[k * 2 + 1], 6.5f)
+        handleDot(canvas, turn[2], turn[3], 6.5f)
+        h.side?.let {
+            val p = it.copyOf()
+            matrix.mapPoints(p)
+            handleDot(canvas, p[0], p[1], 5f)
+        }
+        for (t in h.tails) {
+            val p = t.copyOf()
+            matrix.mapPoints(p)
+            handleDot(canvas, p[2], p[3], 4.5f)
+            handleDot(canvas, p[0], p[1], 7f, filled = true)
+        }
+    }
+
     private fun drawInsertEditor(canvas: Canvas, matrix: Matrix) {
         drawCutOutMarks(canvas, matrix)
         drawShapeEditor(canvas, matrix)
+        drawTextEditor(canvas, matrix)
         session.focusCenterMarker()?.let { at ->
             val p = floatArrayOf(at[0], at[1])
             matrix.mapPoints(p)

@@ -27,7 +27,7 @@ object BrushDab {
     /** Cached thumbnail for the brush browser (one per dab variant/size). */
     @Synchronized
     fun cachedPreview(preset: BrushPreset, px: Int): Bitmap =
-        previewCache.getOrPut("${preset.dabKey}-${preset.size.toInt()}-$px") {
+        previewCache.getOrPut("${preset.dabKey}-${preset.size.toInt()}-$px-${preset.activeDual ?: ""}") {
             preview(preset, px)
         }
 
@@ -197,6 +197,19 @@ object BrushDab {
             (cx + radius).toInt(), (cy + radius).toInt()
         )
         c.drawBitmap(dab, null, dst, p)
+        preset.activeDual?.let { d ->
+            // A dual brush: the tip as the second one lets it through.
+            val mask = DualMask()
+            mask.begin(d)
+            val reach = Rect()
+            for (at in floatArrayOf(0f, -0.5f, -1f, 0f, 0.45f)) {
+                mask.advance(cx + radius * at, cy, radius * 2f, 0f, 45f) { x, y, size, angle ->
+                    mask.stamp(x, y, size, angle, reach)
+                }
+            }
+            mask.modulate(bmp)
+            mask.release()
+        }
         return bmp
     }
 }

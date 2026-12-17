@@ -20,7 +20,8 @@ import kotlin.random.Random
  */
 object BuiltinBrushAssets {
     // 2: the bristle tip became a dense row of hair streaks.
-    private const val VERSION = 2
+    // 3: the dry hair tip for dual brushes.
+    private const val VERSION = 3
 
     fun ensure(root: File) {
         val marker = File(root, "brush_builtin_v$VERSION")
@@ -138,6 +139,22 @@ object BuiltinBrushAssets {
             p.close()
             c.drawPath(p, white())
             out.add("yume-star" to b)
+        }
+        // Dry: short uneven hair marks with gaps between them, along x (the
+        // way a tip that follows the stroke moves). The second tip of dry brushes.
+        canvasOf().let { (b, c) ->
+            val rnd = Random(71)
+            for (i in 0 until 30) {
+                val y = R * (0.06f + 0.88f * (i + rnd.nextFloat() * 0.7f) / 30f)
+                val reach = sqrt(1.0 - ((y / R - 0.5) * 2).let { it * it }).toFloat()
+                repeat(2) {
+                    val x = R * 0.5f + (rnd.nextFloat() - 0.5f) * R * 0.8f * reach
+                    val len = R * (0.03f + rnd.nextFloat() * 0.13f)
+                    val r = R * (0.004f + rnd.nextFloat().let { it * it } * 0.013f)
+                    c.drawRoundRect(RectF(x - len, y - r, x + len, y + r), r, r, white(150 + rnd.nextInt(106)))
+                }
+            }
+            out.add("yume-dry" to b)
         }
         return out
     }

@@ -161,7 +161,7 @@ import com.yume.app.engine.Tool
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class PanelId { Layers, Brush, Color, Adjust, Selection, Actions, History, Fill, Gradient, Shape, Liquify, Guides, Clone, MoreTools, Scene3D }
+enum class PanelId { Layers, Brush, Color, Adjust, Selection, Actions, History, Fill, Gradient, Shape, Liquify, Guides, Clone, MoreTools, Scene3D, Text }
 
 internal const val PANEL_WIDTH = 372
 
@@ -487,6 +487,12 @@ fun LayersPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Un
             }
         }
 
+        active?.takeIf { it.isText }?.let { l ->
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Edit text") { session.editTextLayer(l.id) }
+                SmallButton("Turn into pixels") { session.textToPixels(l.id) }
+            }
+        }
         // The paper under the layers: its colour, or none at all.
         Row(
             Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -719,6 +725,7 @@ private fun LayerRow(
                     append(layer.blend.label)
                     append(" \u00b7 ")
                     append(formatPercent(layer.opacity))
+                    if (layer.isText) append(" \u00b7 text")
                     if (layer.clipping) append(" \u00b7 clipped")
                     if (!layer.maskEnabled && layer.hasMask) append(" \u00b7 mask off")
                 },
@@ -1140,6 +1147,9 @@ fun BrushPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Uni
                         valueLabel = formatPercent(preset.tiltOpacity)
                     )
                 }
+                if (preset.category != BrushCategory.Smudge) {
+                    PanelSection("Dual brush", Icons.Rounded.Brush) { DualBrushControls(preset, session) }
+                }
                 PanelSection("Texture & extras", Icons.Rounded.Texture) {
                     YumeSlider(
                         value = preset.grain,
@@ -1279,7 +1289,7 @@ private fun BrushChip(
 // ====================================================================== color
 
 @Composable
-fun ColorPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit) {
+fun ColorPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Unit, onText: () -> Unit = {}) {
     val start = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(state.color, it) } }
     var hue by remember { mutableFloatStateOf(start[0]) }
     var sat by remember { mutableFloatStateOf(start[1]) }
@@ -1340,6 +1350,7 @@ fun ColorPanel(state: EditorUiState, session: DrawingSession, onClose: () -> Uni
 
     PanelCard(Modifier.width(PANEL_WIDTH.dp), scrollable = true) {
         PanelHeader("Color", onClose)
+        TextColorNote(state, onText)
         SegmentedRow(
             options = ColorMode.entries.map { it.label },
             selectedIndex = state.colorMode.ordinal,
@@ -2489,6 +2500,7 @@ private fun historyGlyph(kind: EditKind): Glyph = when (kind) {
     EditKind.Adjust -> Glyph.Wand
     EditKind.Import -> Glyph.Picture
     EditKind.Timeline -> Glyph.History
+    EditKind.Text -> Glyph.Text
 }
 
 @Composable
